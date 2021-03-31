@@ -501,7 +501,7 @@ bool MotomanJointTrajectoryStreamer::is_valid(const trajectory_msgs::JointTrajec
                                 traj.joint_names, traj.points[0].positions,
                                 start_pos_tol_))
   {
-    ROS_ERROR_RETURN(false, "Validation failed: Trajectory doesn't start at current position.");
+    ROS_ERROR_RETURN(false, "Validation failed: Trajectory doesn't start at current position. (JointTrajectory)");
   }
   return true;
 }
@@ -531,7 +531,7 @@ bool MotomanJointTrajectoryStreamer::is_valid(const motoman_msgs::DynamicJointTr
                                     traj.joint_names, traj.points[0].groups[gr].positions,
                                     start_pos_tol_))
       {
-        ROS_ERROR_RETURN(false, "Validation failed: Trajectory doesn't start at current position.");
+        ROS_ERROR_RETURN(false, "Validation failed: Trajectory doesn't start at current position. (DynamicJointTrajectory)");
       }
     }
   }

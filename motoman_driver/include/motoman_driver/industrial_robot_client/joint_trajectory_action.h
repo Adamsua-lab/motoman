@@ -208,7 +208,7 @@ private:
   
   bool is_traject_closed_;
   
-  static const double DT_DELAY_ = 0.5;
+  static const double DT_DELAY_ = 0.7;
   ros::Time time_start_;
   
   /**

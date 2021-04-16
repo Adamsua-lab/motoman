@@ -40,7 +40,7 @@
     <parent link="${prefix}base_link" />
     <child link="${prefix}link_s" />
     <axis xyz="0 0 1" />
-    <limit lower="${-180*deg}" upper="${180*deg}" effort="0" velocity="${200*deg}" />
+    <limit lower="${-100*deg}" upper="${100*deg}" effort="0" velocity="${200*deg}" />
   </joint>
 
   <link name="${prefix}link_l">
@@ -86,7 +86,7 @@
     <parent link="${prefix}link_l" />
     <child link="${prefix}link_e" />
     <axis xyz="0 0 1" />
-    <limit lower="${-170*deg}" upper="${170*deg}" effort="0" velocity="${200*deg}" />
+    <limit lower="${-0.1*deg}" upper="${0.1*deg}" effort="0" velocity="${200*deg}" />
   </joint>
   
   <link name="${prefix}link_u">
@@ -198,4 +198,3 @@
     </joint>
 	</xacro:macro>
 </robot>
-

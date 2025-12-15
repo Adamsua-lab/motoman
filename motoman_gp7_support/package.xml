@@ -16,10 +16,10 @@
       <li>GP7 - Default</li>
     </ul>
     <p>
-      Joint limits and maximum joint velocities are based on the information 
-      found in the online 
-      https://www.motoman.com/hubfs/Robots/gp7.pdf
-      All urdfs are based on the default motion and joint velocity limits, 
+      Joint limits and maximum joint velocities are based on the information
+      found in <em>YASKAWA MOTOMAN-GP8,-GP7 INSTRUCTIONS (HW1486547)</em> version
+      <em>194559-1CD, rev 4</em>.
+      All urdfs are based on the default motion and joint velocity limits,
       unless noted otherwise.
     </p>
     <p>
@@ -29,9 +29,9 @@
     </p>
   </description>
   <author>Eric Marcil</author>
-  <maintainer email="shaun.edwards@gmail.com">Shaun Edwards</maintainer>
+  <maintainer email="techsupport@motoman.com">Eric Marcil</maintainer>
   <maintainer email="g.a.vanderhoorn@tudelft.nl">G.A. vd. Hoorn (TU Delft Robotics Institute)</maintainer>
-  <license>BSD</license>
+  <license>BSD-3-Clause</license>
 
   <url type="website">http://wiki.ros.org/motoman_gp7_support</url>
   <url type="bugtracker">https://github.com/ros-industrial/motoman/issues</url>
@@ -41,8 +41,10 @@
 
   <test_depend>roslaunch</test_depend>
 
-  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>industrial_robot_client</exec_depend>
+  <exec_depend>joint_state_publisher_gui</exec_depend>
   <exec_depend>motoman_driver</exec_depend>
+  <exec_depend>motoman_resources</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>rviz</exec_depend>
   <exec_depend>xacro</exec_depend>

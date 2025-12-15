@@ -30,6 +30,7 @@
 */ 
 
 #include "MotoROS.h"
+#include "debug.h"
 
 //-----------------------
 // Function Declarations
@@ -54,6 +55,8 @@ int Ros_MotionServer_AddTrajPointFull(CtrlGroup* ctrlGroup, SmBodyJointTrajPtFul
 int Ros_MotionServer_AddTrajPointFullEx(CtrlGroup* ctrlGroup, SmBodyJointTrajPtExData* jointTrajDataEx, int sequence);
 int Ros_MotionServer_JointTrajPtFullExProcess(Controller* controller, SimpleMsg* receiveMsg, SimpleMsg* replyMsg);
 int Ros_MotionServer_GetDhParameters(Controller* controller, SimpleMsg* replyMsg);
+int Ros_MotionServer_SetSelectedTool(Controller* controller, SimpleMsg* receiveMsg, SimpleMsg* replyMsg);
+void Ros_MotionServer_EnsureEcoModeIsDisabled(Controller* controller);
 
 // AddToIncQueue Task:
 void Ros_MotionServer_AddToIncQueueProcess(Controller* controller, int groupNo);
@@ -69,13 +72,6 @@ void Ros_MotionServer_ConvertToJointMotionData(SmBodyJointTrajPtFull* jointTrajD
 STATUS Ros_MotionServer_DisableEcoMode(Controller* controller);
 void Ros_MotionServer_PrintError(USHORT err_no, char* msgPrefix);
 
-// IO functions:
-int Ros_MotionServer_ReadIOBit(SimpleMsg* receiveMsg, SimpleMsg* replyMsg);
-int Ros_MotionServer_WriteIOBit(SimpleMsg* receiveMsg, SimpleMsg* replyMsg);
-int Ros_MotionServer_ReadIOGroup(SimpleMsg* receiveMsg, SimpleMsg* replyMsg);
-int Ros_MotionServer_WriteIOGroup(SimpleMsg* receiveMsg, SimpleMsg* replyMsg);
-
-
 //-----------------------
 // Function implementation
 //-----------------------
@@ -89,9 +85,11 @@ void Ros_MotionServer_StartNewConnection(Controller* controller, int sd)
 {
 	int groupNo;
 	int connectionIndex;
+	int sockOpt;
 	
 	printf("Starting new connection to the Motion Server\r\n");
 
+ATTEMPT_MOTION_CONNECTION:
 	//look for next available connection slot
 	for (connectionIndex = 0; connectionIndex < MAX_MOTION_CONNECTIONS; connectionIndex++)
 	{
@@ -104,10 +102,23 @@ void Ros_MotionServer_StartNewConnection(Controller* controller, int sd)
 	
 	if (connectionIndex == MAX_MOTION_CONNECTIONS)
 	{
-		puts("Motion server already connected... not accepting last attempt.");
-		mpClose(sd);
-		return;
+		if (Ros_MotionServer_HasDataInQueue(controller)) //another client is actively controlling motion
+		{
+			puts("Motion server already connected... not accepting last attempt.");
+			mpClose(sd);
+			return;
+		}
+		else
+		{
+			puts("Motion server already connected... closing old connection.");
+			Ros_MotionServer_StopConnection(controller, 0); //close socket, cleanup resources, and delete tasks
+			goto ATTEMPT_MOTION_CONNECTION; //goto is sometimes useful... don't judge me
+		}
 	}
+
+	//This timeout detection takes two hours. So, it's not terribly useful. But, it still serves a purpose.
+	sockOpt = 1;
+	mpSetsockopt(sd, SOL_SOCKET, SO_KEEPALIVE, (char*)&sockOpt, sizeof(sockOpt));
 	
 	// If not started, start the IncMoveTask (there should be only one instance of this thread)
 	if(controller->tidIncMoveThread == INVALID_TASK)
@@ -243,6 +254,9 @@ int Ros_MotionServer_GetExpectedByteSizeForMessageType(SimpleMsg* receiveMsg, in
 
 	switch (receiveMsg->header.msgType)
 	{
+	case ROS_MSG_PING:
+		expectedSize = minSize;
+		break;
 	case ROS_MSG_ROBOT_STATUS:
 		expectedSize = minSize + sizeof(SmBodyRobotStatus);
 		break;
@@ -286,6 +300,9 @@ int Ros_MotionServer_GetExpectedByteSizeForMessageType(SimpleMsg* receiveMsg, in
 	case ROS_MSG_MOTO_GET_DH_PARAMETERS:
 		expectedSize = minSize; //no additional data on the request
 		break;
+	case ROS_MSG_MOTO_SELECT_TOOL:
+		expectedSize = minSize + sizeof(SmBodySelectTool);
+		break;
 	default: //invalid message type
 		return -1;
 	}
@@ -303,35 +320,23 @@ void Ros_MotionServer_WaitForSimpleMsg(Controller* controller, int connectionInd
 	int minSize = sizeof(SmPrefix) + sizeof(SmHeader);
 	int expectedSize;
 	int ret = 0;
-	BOOL bDisconnect = FALSE;
 	int partialMsgByteCount = 0;
 	BOOL bSkipNetworkRecv = FALSE;
 
-	while(!bDisconnect) //keep accepting messages until connection closes
+	while (TRUE) //keep accepting messages until connection closes
 	{
 		Ros_Sleep(0);	//give it some time to breathe, if needed
-		
-		if (!bSkipNetworkRecv)
-		{
-			if (partialMsgByteCount) //partial (incomplete) message already received
-			{
-				//Receive message from the PC
-				memset((&receiveMsg) + partialMsgByteCount, 0x00, sizeof(SimpleMsg) - partialMsgByteCount);
-				byteSize = mpRecv(controller->sdMotionConnections[connectionIndex], (char*)((&receiveMsg) + partialMsgByteCount), sizeof(SimpleMsg) - partialMsgByteCount, 0);
-				if (byteSize <= 0)
-					break; //end connection
 
-				byteSize += partialMsgByteCount;
-				partialMsgByteCount = 0;
-			}
-			else //get whole message
-			{
-				//Receive message from the PC
-				memset(&receiveMsg, 0x00, sizeof(receiveMsg));
-				byteSize = mpRecv(controller->sdMotionConnections[connectionIndex], (char*)(&receiveMsg), sizeof(SimpleMsg), 0);
-				if (byteSize <= 0)
-					break; //end connection
-			}
+		if (!bSkipNetworkRecv) //if I don't already have an extra complete packet buffered from the previous recv
+		{
+			//Receive message from the PC
+			memset((&receiveMsg) + partialMsgByteCount, 0x00, sizeof(SimpleMsg) - partialMsgByteCount);
+			byteSize = mpRecv(controller->sdMotionConnections[connectionIndex], (char*)((&receiveMsg) + partialMsgByteCount), sizeof(SimpleMsg) - partialMsgByteCount, 0);
+			if (byteSize <= 0)
+				break; //end connection
+
+			byteSize += partialMsgByteCount;
+			partialMsgByteCount = 0;
 		}
 		else
 		{
@@ -355,9 +360,9 @@ void Ros_MotionServer_WaitForSimpleMsg(Controller* controller, int connectionInd
 			{
 				// Process the simple message
 				ret = Ros_MotionServer_SimpleMsgProcess(controller, &receiveMsg, &replyMsg);
-				if (ret == 1) //error during processing
+				if (ret != OK) //error during processing
 				{
-					bDisconnect = TRUE;
+					break; //disconnect
 				}
 				else if (byteSize > expectedSize) // Received extra data in single message
 				{
@@ -398,10 +403,13 @@ void Ros_MotionServer_WaitForSimpleMsg(Controller* controller, int connectionInd
 			Ros_SimpleMsg_MotionReply(&receiveMsg, ROS_RESULT_INVALID, ROS_RESULT_INVALID_MSGSIZE, &replyMsg, 0);
 		}
 
-		//Send reply message
-		byteSizeResponse = mpSend(controller->sdMotionConnections[connectionIndex], (char*)(&replyMsg), replyMsg.prefix.length + sizeof(SmPrefix), 0);
-		if (byteSizeResponse <= 0)
-			break;	// Close the connection
+		if (receiveMsg.header.commType != ROS_COMM_SERVICE_REPLY) //don't send a reply to a reply from the pc
+		{
+			//Send reply message
+			byteSizeResponse = mpSend(controller->sdMotionConnections[connectionIndex], (char*)(&replyMsg), replyMsg.prefix.length + sizeof(SmPrefix), 0);
+			if (byteSizeResponse <= 0)
+				break;	// Close the connection
+		}
 	}
 	
 	Ros_Sleep(50);	// Just in case other associated task need time to clean-up.
@@ -417,11 +425,21 @@ void Ros_MotionServer_WaitForSimpleMsg(Controller* controller, int connectionInd
 //-----------------------------------------------------------------------
 int Ros_MotionServer_SimpleMsgProcess(Controller* controller, SimpleMsg* receiveMsg, SimpleMsg* replyMsg)
 {
-	int ret = 0;
+	int ret = ERROR;
 	int invalidSubcode = 0;
 	
 	switch(receiveMsg->header.msgType)
 	{
+	case ROS_MSG_PING:
+		memset(replyMsg, 0x00, sizeof(SimpleMsg));
+
+		replyMsg->prefix.length = sizeof(SmHeader);
+		replyMsg->header.msgType = ROS_MSG_PING;
+		replyMsg->header.commType = ROS_COMM_SERVICE_REPLY;
+		replyMsg->header.replyType = ROS_REPLY_SUCCESS;
+		ret = OK;
+		break;
+
 	case ROS_MSG_JOINT_TRAJ_PT_FULL:
 		ret = Ros_MotionServer_JointTrajDataProcess(controller, receiveMsg, replyMsg);
 		break;
@@ -464,6 +482,11 @@ int Ros_MotionServer_SimpleMsgProcess(Controller* controller, SimpleMsg* receive
 		break;
 
 	//-----------------------
+	case ROS_MSG_MOTO_SELECT_TOOL:
+		ret = Ros_MotionServer_SetSelectedTool(controller, receiveMsg, replyMsg);
+		break;
+
+	//-----------------------
 	default:
 		printf("Invalid message type: %d\n", receiveMsg->header.msgType);
 		invalidSubcode = ROS_RESULT_INVALID_MSGTYPE;
@@ -474,7 +497,7 @@ int Ros_MotionServer_SimpleMsgProcess(Controller* controller, SimpleMsg* receive
 	if(invalidSubcode != 0)
 	{
 		Ros_SimpleMsg_MotionReply(receiveMsg, ROS_RESULT_INVALID, invalidSubcode, replyMsg, 0);
-		ret = -1;
+		ret = ERROR;
 	}
 		
 	return ret;
@@ -543,6 +566,9 @@ int Ros_MotionServer_JointTrajPtFullExProcess(Controller* controller, SimpleMsg*
 		// Check the trajectory sequence code
 		if(msgBody->sequence == 0) // First trajectory point
 		{
+            //It's possible for energy-saving mode to activate between /robot_enable and the first trajectory point.
+            Ros_MotionServer_EnsureEcoModeIsDisabled(controller); //make sure that Ros_Controller_IsMotionReady gets called above before calling this
+
 			// Initialize first point variables
 			ret = Ros_MotionServer_InitTrajPointFullEx(ctrlGroup, &msgBody->jointTrajPtData[i], msgBody->sequence);
 		
@@ -731,6 +757,9 @@ BOOL Ros_MotionServer_StopMotion(Controller* controller)
 	// All motion should be stopped at this point, so turn of the flag
 	controller->bStopMotion = FALSE;
 	
+	if (checkCnt >= MOTION_STOP_TIMEOUT)
+		printf("WARNING: Message processing not stopped before clearing queue\r\n");
+
 	return(bStopped && bRet);
 }
 
@@ -875,6 +904,14 @@ BOOL Ros_MotionServer_StartTrajMode(Controller* controller)
 	// Update status
 	Ros_Controller_StatusUpdate(controller);
 
+	// Reset PFL Activation Flag
+	if(controller->bPFLduringRosMove)
+		controller->bPFLduringRosMove = FALSE;
+
+	// Reset Inc Move Error
+	if (controller->bMpIncMoveError)
+		controller->bMpIncMoveError = FALSE;
+
 	// Check if already in the proper mode
 	if(Ros_Controller_IsMotionReady(controller))
 		return TRUE;
@@ -969,6 +1006,16 @@ BOOL Ros_MotionServer_StartTrajMode(Controller* controller)
 		}
 	}
 #endif
+	// make sure that there is no data in the queues
+	if (Ros_MotionServer_HasDataInQueue(controller)) {
+#ifdef DEBUG
+		printf("StartTrajMode clearing leftover data in queue\r\n");
+#endif
+		Ros_MotionServer_ClearQ_All(controller);
+
+		if (Ros_MotionServer_HasDataInQueue(controller))
+			printf("WARNING: StartTrajMode has data in queue\r\n");
+	}
 
 	// have to initialize the prevPulsePos that will be used when interpolating the traj
 	for(grpNo = 0; grpNo < MP_GRP_NUM; ++grpNo)
@@ -1095,6 +1142,9 @@ int Ros_MotionServer_JointTrajDataProcess(Controller* controller, SimpleMsg* rec
 	// Check the trajectory sequence code
 	if(trajData->sequence == 0) // First trajectory point
 	{
+        //It's possible for energy-saving mode to activate between /robot_enable and the first trajectory point.
+        Ros_MotionServer_EnsureEcoModeIsDisabled(controller); //make sure that Ros_Controller_IsMotionReady gets called above before calling this
+
 		// Initialize first point variables
 		ret = Ros_MotionServer_InitTrajPointFull(ctrlGroup, trajData);
 		
@@ -1358,6 +1408,8 @@ void Ros_MotionServer_JointTrajDataToIncQueue(Controller* controller, int groupN
 	memset(newPulsePos, 0x00, sizeof(newPulsePos));
 	memset(&incData, 0x00, sizeof(incData));
 	incData.frame = MP_INC_PULSE_DTYPE;
+	// also prevents ROS_MSG_MOTO_SELECT_TOOL from changing the active tool while processing
+	incData.tool = ctrlGroup->tool;
 	
 	// Calculate an acceleration coefficients
 	memset(&accCoef1, 0x00, sizeof(accCoef1));
@@ -1387,7 +1439,7 @@ void Ros_MotionServer_JointTrajDataToIncQueue(Controller* controller, int groupN
 		timeInc_ms = ctrlGroup->timeLeftover_ms;
 		
 	// While interpolation time is smaller than new ROS point time
-	while( (curTrajData->time < endTrajData->time) && Ros_Controller_IsMotionReady(controller) && !controller->bStopMotion)
+	while( (curTrajData->time < endTrajData->time) && Ros_Controller_IsMotionReady(controller))
 	{
 		// Increment calculation time by next time increment
 		calculationTime_ms += timeInc_ms;
@@ -1471,7 +1523,7 @@ BOOL Ros_MotionServer_AddPulseIncPointToQ(Controller* controller, int groupNo, I
 		Ros_Sleep(controller->interpolPeriod);
 		
 		//make sure we don't get stuck in infinite loop
-		if (!Ros_Controller_IsMotionReady(controller)) //<- they probably pressed HOLD or ESTOP
+		if (!Ros_Controller_IsMotionReady(controller))  //<- they probably pressed HOLD or ESTOP or stop motion request
 		{
 			return FALSE;
 		}
@@ -1511,6 +1563,9 @@ BOOL Ros_MotionServer_ClearQ(Controller* controller, int groupNo)
 	if(!Ros_Controller_IsValidGroupNo(controller, groupNo))
 		return FALSE;
 
+	// Stop addtional items from being added to the queue
+	controller->ctrlGroups[groupNo]->hasDataToProcess = FALSE;
+
 	// Set pointer to specified queue
 	q = &controller->ctrlGroups[groupNo]->inc_q;
 
@@ -1542,7 +1597,9 @@ BOOL Ros_MotionServer_ClearQ_All(Controller* controller)
 	{
 		bRet &= Ros_MotionServer_ClearQ(controller, groupNo);
 	}
-		
+#ifdef DEBUG
+	printf("All buffers cleared\r\n");
+#endif
 	return bRet;
 }
 
@@ -1619,7 +1676,45 @@ void Ros_MotionServer_IncMoveLoopStart(Controller* controller) //<-- IP_CLK prio
 	LONG q_time;
 	int axis;
 	//BOOL bNoData = TRUE;  // for testing
+	MP_CTRL_GRP_SEND_DATA ctrlGrpData;
+	MP_PULSE_POS_RSP_DATA prevPulsePosData[MAX_CONTROLLABLE_GROUPS];
+	MP_PULSE_POS_RSP_DATA pulsePosData;
 	
+	// --- FSU Speed Limit related ---
+	// When FSU speed limitation is active, some pulses for an interpolation cycle may not be processed by the controller.
+	// To track the true amount of pulses processed, we keep track of the command position and by substracting the
+	// the previous position from the current one, we can confirm the amount if pulses precessed.  
+	// If the amount processed doesn't match the amount sent at the previous cycle, we resend the unprocessed pulses amount.
+	// To keep the motion smooth, the 'maximum speed' (max pulses per cycle) is tracked and used to skip reading 
+	// more pulse increment from the queue if the amount of unprocessed pulses is larger than the detected speed.
+	// The 'maximum speed' is also used to prevent exceeding the commanded speed once the FSU Speed Limit is removed. 
+	//  
+	// The following set of variables are used to track FSU speed limitation.
+	LONG newPulseInc[MAX_CONTROLLABLE_GROUPS][MP_GRP_AXES_NUM];		// Pulse increments that we just retrieved from the incQueue
+	LONG toProcessPulses[MAX_CONTROLLABLE_GROUPS][MP_GRP_AXES_NUM];	// Total pulses that still need to be sent to the command
+	LONG processedPulses[MP_GRP_AXES_NUM];							// Amount of pulses from the last command that were actually processed (accepted)   
+	LONG maxSpeed[MAX_CONTROLLABLE_GROUPS][MP_GRP_AXES_NUM];		// ROS speed (amount of pulses for one cycle from the data queue) that should not be exceeded  
+	LONG maxSpeedRemain[MAX_CONTROLLABLE_GROUPS][MP_GRP_AXES_NUM];	// Number of pulses (absolute) that remains to be processed at the 'maxSpeed'
+	LONG prevMaxSpeed[MAX_CONTROLLABLE_GROUPS][MP_GRP_AXES_NUM];		// Previous data queue reading 'maxSpeed'
+	LONG prevMaxSpeedRemain[MAX_CONTROLLABLE_GROUPS][MP_GRP_AXES_NUM];  // Previous data queue reading 'maxSpeedRemain'
+	BOOL skipReadingQ[MAX_CONTROLLABLE_GROUPS];						// Flag indicating to skip reading more data from the increment queue (there is enough unprocessed from previous cycles remaining) 
+	BOOL queueRead[MAX_CONTROLLABLE_GROUPS];						// Flag indicating that new increment data was retrieve from the queue on this cycle. 
+	BOOL isMissingPulse;											// Flag that there are pulses send in last cycle that are missing from the command (pulses were not processed)  
+	BOOL hasUnprocessedData;										// Flag that at least one axis (any group) still has unprecessed data. (Used to continue sending data after the queue is empty.)
+
+	memset(newPulseInc, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM * MAX_CONTROLLABLE_GROUPS);
+	memset(toProcessPulses, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM * MAX_CONTROLLABLE_GROUPS);
+	memset(processedPulses, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM);
+	memset(prevMaxSpeed, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM * MAX_CONTROLLABLE_GROUPS);
+	memset(prevMaxSpeedRemain, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM * MAX_CONTROLLABLE_GROUPS);
+	memset(maxSpeed, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM * MAX_CONTROLLABLE_GROUPS);
+	memset(maxSpeedRemain, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM * MAX_CONTROLLABLE_GROUPS);
+	memset(skipReadingQ, 0x00, sizeof(BOOL) * MAX_CONTROLLABLE_GROUPS);
+	memset(queueRead, 0x00, sizeof(BOOL) * MAX_CONTROLLABLE_GROUPS);
+
+	isMissingPulse = FALSE;
+	hasUnprocessedData = FALSE;
+
 	printf("IncMoveTask Started\r\n");
 	
 	memset(&moveData, 0x00, sizeof(moveData));
@@ -1628,6 +1723,8 @@ void Ros_MotionServer_IncMoveLoopStart(Controller* controller) //<-- IP_CLK prio
 	{
 		moveData.ctrl_grp |= (0x01 << i); 
 		moveData.grp_pos_info[i].pos_tag.data[0] = Ros_CtrlGroup_GetAxisConfig(controller->ctrlGroups[i]);
+		ctrlGrpData.sCtrlGrp = controller->ctrlGroups[i]->groupId;
+		mpGetPulsePos(&ctrlGrpData, &prevPulsePosData[i]);
 	}
 
 	FOREVER
@@ -1635,85 +1732,241 @@ void Ros_MotionServer_IncMoveLoopStart(Controller* controller) //<-- IP_CLK prio
 		mpClkAnnounce(MP_INTERPOLATION_CLK);
 		
 		if (Ros_Controller_IsMotionReady(controller) 
-			&& Ros_MotionServer_HasDataInQueue(controller) 
-			&& !controller->bStopMotion )
+			&& (Ros_MotionServer_HasDataInQueue(controller) || hasUnprocessedData)
+			&& !controller->bStopMotion)
 		{
 			//bNoData = FALSE;   // for testing
 			
-			for(i=0; i<controller->numGroup; i++)
+			// For each control group, retrieve the new pulse increments for this cycle
+			for (i = 0; i < controller->numGroup; i++)
 			{
-				q = &controller->ctrlGroups[i]->inc_q;
+				queueRead[i] = FALSE;
 
-				// Lock the q before manipulating it
-				if(mpSemTake(q->q_lock, Q_LOCK_TIMEOUT) == OK)
+				if (skipReadingQ[i])
 				{
-					if(q->cnt > 0)
-					{
-						time = q->data[q->idx].time;
-						q_time = controller->ctrlGroups[i]->q_time;
-						moveData.grp_pos_info[i].pos_tag.data[2] = q->data[q->idx].tool;
-						moveData.grp_pos_info[i].pos_tag.data[3] = q->data[q->idx].frame;
-						moveData.grp_pos_info[i].pos_tag.data[4] = q->data[q->idx].user;
-						
-						memcpy(&moveData.grp_pos_info[i].pos, &q->data[q->idx].inc, sizeof(LONG) * MP_GRP_AXES_NUM);
-					
-						// increment index in the queue and decrease the count
-						q->idx = Q_OFFSET_IDX( q->idx, 1, Q_SIZE );
-						q->cnt--;
-						
-						// Check if complet interpolation period covered
-						while(q->cnt > 0)
-						{
-							if( (q_time <= q->data[q->idx].time) 
-							&&  (q->data[q->idx].time - q_time <= controller->interpolPeriod) )
-							{ 
-								// next incMove is part of same interpolation period
-								
-								// check that information is in the same format
-								if( (moveData.grp_pos_info[i].pos_tag.data[2] != q->data[q->idx].tool)
-									|| (moveData.grp_pos_info[i].pos_tag.data[3] != q->data[q->idx].frame)
-									|| (moveData.grp_pos_info[i].pos_tag.data[4] != q->data[q->idx].user) )
-								{
-									// Different format can't combine information
-									break;
-								}
-								
-								// add next incMove to current incMove
-								for(axis=0; axis<MP_GRP_AXES_NUM; axis++)
-									moveData.grp_pos_info[i].pos[axis] += q->data[q->idx].inc[axis];
-								time = q->data[q->idx].time; 
-
-								// increment index in the queue and decrease the count
-								q->idx = Q_OFFSET_IDX( q->idx, 1, Q_SIZE );
-								q->cnt--;	
-							}
-							else
-							{
-								// interpolation period complet
-								break;
-							}
-						}
-						
-						controller->ctrlGroups[i]->q_time = time;
-					}
-					else
-					{
-						moveData.grp_pos_info[i].pos_tag.data[2] = 0;
-						moveData.grp_pos_info[i].pos_tag.data[3] = MP_INC_PULSE_DTYPE;
-						moveData.grp_pos_info[i].pos_tag.data[4] = 0;
-						memset(&moveData.grp_pos_info[i].pos, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM);
-					}
-					
-					// Unlock the q					
-					mpSemGive(q->q_lock);
+					// Reset skip flag and set position increment to 0
+					skipReadingQ[i] = FALSE;
+					memset(&moveData.grp_pos_info[i].pos, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM);
 				}
 				else
 				{
-					printf("ERROR: Can't get data from queue. Queue is locked up.\r\n");
-					memset(&moveData.grp_pos_info[i].pos, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM);
-					continue;
+					// Retrieve position increment from the queue.
+					q = &controller->ctrlGroups[i]->inc_q;
+
+					// Lock the q before manipulating it
+					if (mpSemTake(q->q_lock, Q_LOCK_TIMEOUT) == OK)
+					{
+						if (q->cnt > 0)
+						{
+							// Initialize moveData with the next data from the queue
+							time = q->data[q->idx].time;
+							q_time = controller->ctrlGroups[i]->q_time;
+							moveData.grp_pos_info[i].pos_tag.data[2] = q->data[q->idx].tool;
+							moveData.grp_pos_info[i].pos_tag.data[3] = q->data[q->idx].frame;
+							moveData.grp_pos_info[i].pos_tag.data[4] = q->data[q->idx].user;
+
+							memcpy(&moveData.grp_pos_info[i].pos, &q->data[q->idx].inc, sizeof(LONG) * MP_GRP_AXES_NUM);
+							queueRead[i] = TRUE;
+#ifdef DEBUG
+							Debug_BroadcastMsg("New Inc from Buffer: %d, %d, %d, %d, %d, %d\r\n", 
+								moveData.grp_pos_info[i].pos[0], moveData.grp_pos_info[i].pos[1], moveData.grp_pos_info[i].pos[2],
+								moveData.grp_pos_info[i].pos[3], moveData.grp_pos_info[i].pos[4], moveData.grp_pos_info[i].pos[5]);
+#endif
+							// increment index in the queue and decrease the count
+							q->idx = Q_OFFSET_IDX(q->idx, 1, Q_SIZE);
+							q->cnt--;
+
+							// Check if complet interpolation period covered.
+							// (Because time period of data received from ROS may not be a multiple of the 
+							// controller interpolation clock period, the queue may contain partiel period and 
+							// more than one queue increment maybe required to complete the interpolation period)
+							while (q->cnt > 0)
+							{
+								if ((q_time <= q->data[q->idx].time)
+									&& (q->data[q->idx].time - q_time <= controller->interpolPeriod))
+								{
+									// next incMove is part of same interpolation period
+
+									// check that information is in the same format
+									if ((moveData.grp_pos_info[i].pos_tag.data[2] != q->data[q->idx].tool)
+										|| (moveData.grp_pos_info[i].pos_tag.data[3] != q->data[q->idx].frame)
+										|| (moveData.grp_pos_info[i].pos_tag.data[4] != q->data[q->idx].user))
+									{
+										// Different format can't combine information
+										break;
+									}
+
+									// add next incMove to current incMove
+									for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+										moveData.grp_pos_info[i].pos[axis] += q->data[q->idx].inc[axis];
+									time = q->data[q->idx].time;
+
+									// increment index in the queue and decrease the count
+									q->idx = Q_OFFSET_IDX(q->idx, 1, Q_SIZE);
+									q->cnt--;
+								}
+								else
+								{
+									// interpolation period complet
+									break;
+								}
+							}
+
+							controller->ctrlGroups[i]->q_time = time;
+						}
+						else
+						{
+							// Queue is empty, initialize to 0 pulse increment
+							moveData.grp_pos_info[i].pos_tag.data[2] = 0;
+							moveData.grp_pos_info[i].pos_tag.data[3] = MP_INC_PULSE_DTYPE;
+							moveData.grp_pos_info[i].pos_tag.data[4] = 0;
+							memset(&moveData.grp_pos_info[i].pos, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM);
+						}
+
+						// Unlock the q					
+						mpSemGive(q->q_lock);
+					}
+					else
+					{
+						printf("ERROR: Can't get data from queue. Queue is locked up.\r\n");
+						memset(&moveData.grp_pos_info[i].pos, 0x00, sizeof(LONG) * MP_GRP_AXES_NUM);
+						continue;
+					}
 				}
-			}	
+			}
+
+
+			// --- FSU Speed Limit Check ---
+			hasUnprocessedData = FALSE;
+
+			for (i = 0; i < controller->numGroup; i++) 
+			{
+				memcpy(newPulseInc[i], moveData.grp_pos_info[i].pos, sizeof(LONG)* MP_GRP_AXES_NUM);
+
+				// record the speed associate with the next amount of pulses
+				if (queueRead[i])
+				{
+					for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+					{
+						maxSpeed[i][axis] = abs(newPulseInc[i][axis]);
+						maxSpeedRemain[i][axis] = abs(newPulseInc[i][axis]);
+					}
+				}
+
+				// Check if pulses are missing from last increment.
+				// Get the current controller command position and substract the previous command position
+				// and check if it matches the amount if increment sent last cycle.  If it doesn't then
+				// some pulses are missing and the amount of unprocessed pulses needs to be added to this cycle.
+				ctrlGrpData.sCtrlGrp = controller->ctrlGroups[i]->groupId;
+				mpGetPulsePos(&ctrlGrpData, &pulsePosData);
+				isMissingPulse = FALSE;
+				for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+				{
+					// Check how many pulses we processed from last increment
+					processedPulses[axis] = pulsePosData.lPos[axis] - prevPulsePosData[i].lPos[axis];
+					prevPulsePosData[i].lPos[axis] = pulsePosData.lPos[axis];
+					
+					// Remove those pulses from the amount to process.  
+					// If everything was processed, then there should by 0 pulses left. Otherwise FSU Speed limit prevented processing
+					toProcessPulses[i][axis] -= processedPulses[axis];
+					if (toProcessPulses[i][axis] != 0)
+						isMissingPulse = TRUE;
+					
+					// Add the new pulses to be processed for this iteration 
+					toProcessPulses[i][axis] += newPulseInc[i][axis];
+
+					if (toProcessPulses[i][axis] != 0)
+						hasUnprocessedData = TRUE;
+				}
+
+				// Check if pulses are missing which means that the FSU speed limit is enabled
+				if (isMissingPulse) 
+				{
+					LONG max_inc;
+
+					// Prevent going faster than original requested speed once speed limit turns off
+					// Check if the speed (inc) of previous interation should be considered by checking 
+					// if the unprocessed pulses from that speed setting still remains.
+					// If all the pulses of previous increment were processed, then transfer the current 
+					// speed and process the next increment from the increment queue.
+					for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+					{
+						// Check if has pulses to process
+						if (toProcessPulses[i][axis] == 0)
+							prevMaxSpeedRemain[i][axis] = 0;
+						else
+							prevMaxSpeedRemain[i][axis] = abs(prevMaxSpeedRemain[i][axis]) - abs(processedPulses[axis]);
+					}
+
+					// Check if still have data to process from previous iteration
+					skipReadingQ[i] = FALSE;
+					for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+					{
+						if (prevMaxSpeedRemain[i][axis] > 0)
+							skipReadingQ[i] = TRUE;
+					}
+
+					if (!skipReadingQ[i]) {
+						for (axis = 0; axis < MP_GRP_AXES_NUM; axis++) {
+							// Transfer the current speed as the new prevSpeed
+							prevMaxSpeed[i][axis] = maxSpeed[i][axis];
+							prevMaxSpeedRemain[i][axis] += maxSpeedRemain[i][axis];
+						}
+					}
+
+					// Set the number of pulse that can be sent without exceeding speed
+					for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+					{
+						// Check if has pulses to process
+						if (toProcessPulses[i][axis] == 0)
+							continue;
+
+						// Maximum inc that should be send ()
+						if (prevMaxSpeed[i][axis] > 0)
+							// if previous speed is defined use it
+							max_inc = prevMaxSpeed[i][axis]; 
+						else
+						{
+							if (maxSpeed[i][axis] > 0)
+								// else fallback on current speed if defined
+								max_inc = maxSpeed[i][axis];
+							else if (newPulseInc[i][axis] != 0)
+								// use the current speed if none zero.
+								max_inc = abs(newPulseInc[i][axis]);
+							else
+								// otherwise use the axis max speed
+								max_inc = controller->ctrlGroups[i]->maxInc.maxIncrement[axis];
+#ifdef DEBUG
+							Debug_BroadcastMsg("Warning undefined speed: Axis%d Defaulting Max Inc: %d (prevSpeed: %d curSpeed %d)\r\n", 
+								axis, max_inc, prevMaxSpeed[i][axis], maxSpeed[i][axis]);
+#endif
+						}
+
+						// Set new increment and recalculate unsent pulses
+						if (abs(toProcessPulses[i][axis]) <= max_inc)
+						{
+							// Pulses to send is small than max, so send everything
+							moveData.grp_pos_info[i].pos[axis] = toProcessPulses[i][axis];
+						}
+						else {
+							// Pulses to send is too high, so send the amount matching the maximum speed
+							if (toProcessPulses[i][axis] >= 0)
+								moveData.grp_pos_info[i].pos[axis] = max_inc;
+							else
+								moveData.grp_pos_info[i].pos[axis] = -max_inc;
+						}
+					}
+				}
+				else
+				{
+					// No PFL Speed Limit detected
+					for (axis = 0; axis < MP_GRP_AXES_NUM; axis++)
+					{
+						prevMaxSpeed[i][axis] = abs(moveData.grp_pos_info[i].pos[axis]);
+						prevMaxSpeedRemain[i][axis] = abs(moveData.grp_pos_info[i].pos[axis]);
+					}
+				}
+			}
 
 #if DX100
 			// first robot
@@ -1722,46 +1975,105 @@ void Ros_MotionServer_IncMoveLoopStart(Controller* controller) //<-- IP_CLK prio
 			else
 				moveData.ctrl_grp = 1; //R1 only
 			ret = mpMeiIncrementMove(MP_SL_ID1, &moveData);
-			if(ret != 0)
+			if (ret != 0)
 			{
-				if(ret == -3)
+				controller->bMpIncMoveError = TRUE;
+				Ros_MotionServer_StopMotion(controller);
+				if (ret == -3)
 					printf("mpMeiIncrementMove returned: %d (ctrl_grp = %d)\r\n", ret, moveData.ctrl_grp);
 				else
 					printf("mpMeiIncrementMove returned: %d\r\n", ret);
 			}
 			// if second robot
 			moveData.ctrl_grp = 2; //R2 only
-			if(controller->numRobot > 1)
+			if (controller->numRobot > 1)
 			{
 				ret = mpMeiIncrementMove(MP_SL_ID2, &moveData);
-				if(ret != 0)
+				if (ret != 0)
 				{
-					if(ret == -3)
+					controller->bMpIncMoveError = TRUE;
+					Ros_MotionServer_StopMotion(controller);
+					if (ret == -3)
 						printf("mpMeiIncrementMove returned: %d (ctrl_grp = %d)\r\n", ret, moveData.ctrl_grp);
 					else
 						printf("mpMeiIncrementMove returned: %d\r\n", ret);
 				}
-			}			
+			}
 #else
+			// Send pulse increment to the controller command position
 			ret = mpExRcsIncrementMove(&moveData);
 			if(ret != 0)
 			{
-				if(ret == -3)
+				// Failure: command rejected by controller
+				// Update controller status to help identify cause
+				Ros_Controller_StatusUpdate(controller);
+
+				if(ret == E_EXRCS_CTRL_GRP)
 					printf("mpExRcsIncrementMove returned: %d (ctrl_grp = %d)\r\n", ret, moveData.ctrl_grp);
+#if (YRC1000||YRC1000u)
+				else if (ret == E_EXRCS_IMOV_UNREADY && controller->bPFLEnabled )
+				{
+					// Check if this is caused by a known cause (E-Stop, Hold, Alarm, Error)
+					if ( !Ros_Controller_IsEStop(controller) && !Ros_Controller_IsHold(controller) 
+						&& !Ros_Controller_IsAlarm(controller) && !Ros_Controller_IsError(controller) ) {
+						printf("mpExRcsIncrementMove returned UNREADY: %d (Could be PFL Active)\r\n", E_EXRCS_IMOV_UNREADY);
+						controller->bPFLduringRosMove = TRUE;
+					}
+				}
+				else if (ret == E_EXRCS_PFL_FUNC_BUSY && controller->bPFLEnabled)
+				{
+					printf("mpExRcsIncrementMove returned PFL Active\r\n");
+					controller->bPFLduringRosMove = TRUE;	
+				}
+				else if (ret == E_EXRCS_UNDER_ENERGY_SAVING)
+				{
+					// retry until servos turn on and motion is accepted
+					int checkCount;
+					for (checkCount = 0; checkCount < MOTION_START_TIMEOUT; checkCount += MOTION_START_CHECK_PERIOD)
+					{
+						ret = mpExRcsIncrementMove(&moveData);
+						if (ret != E_EXRCS_UNDER_ENERGY_SAVING) 
+							break;
+
+						Ros_Sleep(MOTION_START_CHECK_PERIOD);
+					}
+					if(controller->bMpIncMoveError)
+						printf("mpExRcsIncrementMove returned Eco mode enabled\r\n");
+				}
+#endif
 				else
 					printf("mpExRcsIncrementMove returned: %d\r\n", ret);
+
+				// Stop motion if motion was rejected
+				if (ret != 0) 
+				{
+					// Flag to prevent further motion until Trajectory mode is reenabled
+					controller->bMpIncMoveError = TRUE;
+					Ros_MotionServer_StopMotion(controller);
+				}
 			}
 #endif
-			
+
+#ifdef DEBUG
+			i = 0;
+			for (axis = 0; axis < 6; axis++)
+
+				Debug_BroadcastMsg("Axis %d: New: %d ToProcess: %d Sent: %d MaxSpeed: %d for remaining %d  Skip: %d\r\n",
+					axis, newPulseInc[i][axis], toProcessPulses[i][axis],
+					moveData.grp_pos_info[i].pos[axis], prevMaxSpeed[i][axis], prevMaxSpeedRemain[i][axis], skipReadingQ[i]);
+#endif		
 		}
-		//else  // for testing
-		//{
-		//	if(!bNoData)
-		//	{
-		//		printf("INFO: No data in queue.\r\n");
-		//		bNoData = TRUE;
-		//	}
-		//}
+		else  
+		{
+			// Reset previous position in case the robot is moved externally
+			memset(toProcessPulses, 0x00, sizeof(LONG)* MP_GRP_AXES_NUM* MAX_CONTROLLABLE_GROUPS);
+			hasUnprocessedData = FALSE;
+			for (i = 0; i < controller->numGroup; i++)
+			{
+				ctrlGrpData.sCtrlGrp = controller->ctrlGroups[i]->groupId;
+				mpGetPulsePos(&ctrlGrpData, &prevPulsePosData[i]);
+			}
+		}
 	}
 }
 
@@ -1872,4 +2184,60 @@ int Ros_MotionServer_GetDhParameters(Controller* controller, SimpleMsg* replyMsg
 	}
 
 	return apiRet;
+}
+
+
+int Ros_MotionServer_SetSelectedTool(Controller* controller, SimpleMsg* receiveMsg, SimpleMsg* replyMsg)
+{
+#ifndef FS100
+	MP_SET_TOOL_NO_SEND_DATA setToolData;
+	MP_STD_RSP_DATA responseData;
+#endif
+
+	int groupNo = receiveMsg->body.selectTool.groupNo;
+	int tool = receiveMsg->body.selectTool.tool;
+
+	if (groupNo >= 0 && groupNo < controller->numRobot)
+	{	
+		if (tool >= MIN_VALID_TOOL_INDEX && tool <= MAX_VALID_TOOL_INDEX)
+		{
+			//set tool that will be used by motion API
+			controller->ctrlGroups[receiveMsg->body.selectTool.groupNo]->tool = tool;
+
+#ifndef FS100
+			//set jogging tool on the pendant
+			setToolData.sRobotNo = controller->ctrlGroups[receiveMsg->body.selectTool.groupNo]->groupId;
+			setToolData.sToolNo = tool;
+			mpSetToolNo(&setToolData, &responseData);
+#endif
+
+			//We don't care if mpSetToolNo fails. It won't affect the actual motion.
+			Ros_SimpleMsg_MotionReply(receiveMsg, ROS_RESULT_SUCCESS, 0, replyMsg, groupNo);
+		}
+		else
+			Ros_SimpleMsg_MotionReply(receiveMsg, ROS_RESULT_INVALID, ROS_RESULT_INVALID_DATA_TOOLNO, replyMsg, groupNo);
+	}
+	else
+		Ros_SimpleMsg_MotionReply(receiveMsg, ROS_RESULT_INVALID, ROS_RESULT_INVALID_GROUPNO, replyMsg, groupNo);
+
+	return 0;
+}
+
+void Ros_MotionServer_EnsureEcoModeIsDisabled(Controller* controller)
+{
+    //It's possible for energy-saving mode to activate between /robot_enable and the first trajectory point.
+    //If eco-mode is active, then automatically invoke a /robot_enable.
+    if (Ros_Controller_IsEcoMode(controller))
+    {
+        printf("Energy Saving Function is active. Clearing with automatic robot_enable.\n");
+
+        Ros_MotionServer_StopTrajMode(controller);
+        Ros_Sleep(100); //give time for Ros_Controller_StatusUpdate on other task
+        Ros_MotionServer_StartTrajMode(controller);
+
+        //Give time for the controller to recognize that the INFORM cursor is sitting on
+        //a WAIT instructions. Without this delay, the first call to mpExRcsIncrementMove
+        //will fail with a (-1).
+        Ros_Sleep(100);
+    }
 }

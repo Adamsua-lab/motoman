@@ -1,171 +1,186 @@
 <?xml version="1.0" ?>
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
-	<xacro:macro name="motoman_mh5" params="prefix">
-		<!-- link list -->
-		<link name="${prefix}base_link">
-			<visual>
-			        <origin rpy="0 0 3.14159"/>
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_BASE_AXIS.stl" />
-				</geometry>
-				<material name="blue">
-					<color rgba="0 0 1 1"/>
-				</material>
-			</visual>
-			<collision>
-			        <origin rpy="0 0 3.14159"/>
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_BASE_AXIS.stl" />
-				</geometry>
-				<material name="yellow">
-					<color rgba="0 1 1 1"/>
-				</material>
-			</collision>
-		</link>
-		<link name="${prefix}link_s">
-			<visual>
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_S_AXIS.stl"/>
-				</geometry>
-				<material name="silver">
-					<color rgba="0.8 0.8 0.8 1"/>
-				</material>
-			</visual>
-			<collision>
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_S_AXIS.stl" />
-				</geometry>
-				<material name="yellow"/>
-			</collision>
-		</link>
-		<link name="${prefix}link_l">
-			<visual>
-				<!-- <origin rpy="1.57 3.1416 0" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_L_AXIS.stl"/>
-				</geometry>
-				<material name="blue"/>
-			</visual>
-			<collision>
-				<!-- <origin rpy="1.57 3.1416 0" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_L_AXIS.stl" />
-				</geometry>
-				<material name="yellow"/>
-			</collision>
-		</link>
-		<link name="${prefix}link_u">
-			<visual>
-				<!-- <origin rpy="1.57 -3.1415 0" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_U_AXIS.stl"/>
-				</geometry>
-				<material name="blue"/>
-			</visual>
-			<collision>
-				<!-- <origin rpy="1.57 -3.1415 0" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_U_AXIS.stl" />
-				</geometry>
-				<material name="yellow"/>
-			</collision>
-		</link>
-		<link name="${prefix}link_r">
-			<visual>
-				<!-- <origin rpy="0 0 3.1416" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_R_AXIS.stl"/>
-				</geometry>
-				<material name="silver"/>
-			</visual>
-			<collision>
-				<!-- <origin rpy="0 0 3.1416" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_R_AXIS.stl" />
-				</geometry>
-				<material name="yellow"/>
-			</collision>
-		</link>
-		<link name="${prefix}link_b">
-			<visual>
-				<!-- <origin rpy="-1.57 0 3.1416" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_B_AXIS.stl"/>
-				</geometry>
-				<material name="blue"/>
-			</visual>
-			<collision>
-				<!-- <origin rpy="-1.57 0 3.1416" xyz="0 0 0"/> -->
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_B_AXIS.stl" />
-				</geometry>
-				<material name="yellow"/>
-			</collision>
-		</link>
-		<link name="${prefix}link_t">
-			<visual>
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/visual/MH5_T_AXIS.stl" />
-				</geometry>
-				<material name="silver"/>
-			</visual>
-			<collision>
-				<geometry>
-					<mesh filename="package://motoman_mh5_support/meshes/mh5/collision/MH5_T_AXIS.stl" />
-				</geometry>
-				<material name="yellow"/>
-			</collision>
-		</link>
-		<!-- end of link list -->
-		<!-- joint list -->
-		<joint name="${prefix}joint_s" type="revolute">
-			<parent link="${prefix}base_link"/>
-			<child link="${prefix}link_s"/>
-			<origin xyz="0 0 0.1990" rpy="0 0 0"/>
-			<axis xyz="0 0 1" />
-			<limit lower="-2.9671" upper="2.9671" effort="100" velocity="2.96" />
-		</joint>
-		<joint name="${prefix}joint_l" type="revolute">
-			<parent link="${prefix}link_s"/>
-			<child link="${prefix}link_l"/>
-			<origin xyz="0.0880 0 0.1310" rpy="0 0 0"/>
-			<axis xyz="0 1 0" />
-			<limit lower="-1.1345" upper="2.6180" effort="100" velocity="2.96" />
-		</joint>
-		<joint name="${prefix}joint_u" type="revolute">
-			<parent link="${prefix}link_l"/>
-			<child link="${prefix}link_u"/>
-			<origin xyz="0 0 0.3100" rpy="0 0 0"/>
-			<axis xyz="0 -1 0" />
-      <!-- Old limits: lower="-2.3736" upper="4.4506" The new limits
-           below were measured from an MH5F.  They ensure that link_r
-           won't hit link_l even when joint_r is at 45 degrees.  The
-           old limits were converted directly from the MH5 data sheet,
-           which was clearly way off. -->
-			<limit lower="-1.0122" upper="3.2218" effort="100" velocity="2.96" />
-		</joint>
-		<joint name="${prefix}joint_r" type="revolute">
-			<parent link="${prefix}link_u"/>
-			<child link="${prefix}link_r"/>
-			<origin xyz="0.0715 0 0.0399" rpy="0 0 0"/>
-			<axis xyz="-1 0 0" />
-			<limit lower="-3.3161" upper="3.3161" effort="100" velocity="3.48" />
-		</joint>
-		<joint name="${prefix}joint_b" type="revolute">
-			<parent link="${prefix}link_r"/>
-			<child link="${prefix}link_b"/>
-			<origin xyz="0.2335 0 0" rpy="0 0 0"/>
-			<axis xyz="0 -1 0" />
-			<limit lower="-2.1817" upper="2.1817" effort="100" velocity="3.48" />
-		</joint>
-		<joint name="${prefix}joint_t" type="revolute">
-			<parent link="${prefix}link_b"/>
-			<child link="${prefix}link_t"/>
-			<origin xyz="0.0865 0 0" rpy="0 0 0"/>
-			<axis xyz="-1 0 0" />
-			<limit lower="-6.2831" upper="6.2831" effort="100" velocity="6.97" />
-		</joint>
-		<!-- end of joint list -->
-	</xacro:macro>
-</robot>
+  <xacro:macro name="motoman_mh5" params="prefix">
+    <xacro:include filename="$(find motoman_resources)/urdf/common_materials.xacro"/>
 
+    <!-- link list -->
+    <link name="${prefix}base_link">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/base_link.stl" />
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/base_link.stl" />
+        </geometry>
+      </collision>
+    </link>
+    <link name="${prefix}link_1_s">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/link_1_s.stl"/>
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/link_1_s.stl" />
+        </geometry>
+      </collision>
+    </link>
+    <link name="${prefix}link_2_l">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/link_2_l.stl"/>
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/link_2_l.stl" />
+        </geometry>
+      </collision>
+    </link>
+    <link name="${prefix}link_3_u">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/link_3_u.stl"/>
+          <!-- <mesh filename="package://motoman_mh5_support/meshes/mh5_old_variants/visual/link_3_u.stl"/> --><!-- Uncomment & switch with above to use alternative U-link. -->
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/link_3_u.stl" />
+          <!-- <mesh filename="package://motoman_mh5_support/meshes/mh5_old_variants/collision/link_3_u.stl" /> --><!-- Uncomment & switch with above to use alternative U-link. -->
+        </geometry>
+      </collision>
+    </link>
+    <link name="${prefix}link_4_r">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/link_4_r.stl"/>
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/link_4_r.stl" />
+        </geometry>
+      </collision>
+    </link>
+    <link name="${prefix}link_5_b">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/link_5_b.stl"/>
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/link_5_b.stl" />
+        </geometry>
+      </collision>
+    </link>
+    <link name="${prefix}link_6_t">
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/visual/link_6_t.stl" />
+        </geometry>
+        <xacro:material_yaskawa_white/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <mesh filename="package://motoman_mh5_support/meshes/mh5/collision/link_6_t.stl" />
+        </geometry>
+      </collision>
+    </link>
+    <!-- end of link list -->
+
+    <!-- joint list -->
+    <joint name="${prefix}joint_1_s" type="revolute">
+      <parent link="${prefix}base_link"/>
+      <child link="${prefix}link_1_s"/>
+      <origin xyz="0 0 0.330" rpy="0 0 0"/>
+      <axis xyz="0 0 1" />
+      <limit lower="-${radians(170)}" upper="${radians(170)}" effort="215.6" velocity="${radians(376)}" />
+    </joint>
+    <joint name="${prefix}joint_2_l" type="revolute">
+      <parent link="${prefix}link_1_s"/>
+      <child link="${prefix}link_2_l"/>
+      <origin xyz="0.0880 0 0.00" rpy="0 0 0"/>
+      <axis xyz="0 1 0" />
+      <limit lower="-${radians(65)}" upper="${radians(150)}" effort="176.4" velocity="${radians(350)}" />
+    </joint>
+    <joint name="${prefix}joint_3_u" type="revolute">
+      <parent link="${prefix}link_2_l"/>
+      <child link="${prefix}link_3_u"/>
+      <origin xyz="0 0 0.310" rpy="0 0 0"/>
+      <axis xyz="0 -1 0" />
+      <limit lower="-${radians(70)}" upper="${radians(190)}" effort="76.8" velocity="${radians(400)}" />
+    </joint>
+    <joint name="${prefix}joint_4_r" type="revolute">
+      <parent link="${prefix}link_3_u"/>
+      <child link="${prefix}link_4_r"/>
+      <origin xyz="0 0 0.040" rpy="0 0 0"/>
+      <axis xyz="-1 0 0" />
+      <limit lower="-${radians(190)}" upper="${radians(190)}" effort="44.7" velocity="${radians(450)}" />
+    </joint>
+    <joint name="${prefix}joint_5_b" type="revolute">
+      <parent link="${prefix}link_4_r"/>
+      <child link="${prefix}link_5_b"/>
+      <origin xyz="0.305 0 0" rpy="0 0 0"/>
+      <axis xyz="0 -1 0" />
+      <limit lower="-${radians(135)}" upper="${radians(135)}" effort="18.0" velocity="${radians(450)}" />
+    </joint>
+    <joint name="${prefix}joint_6_t" type="revolute">
+      <parent link="${prefix}link_5_b"/>
+      <child link="${prefix}link_6_t"/>
+      <origin xyz="0.080 0 0" rpy="0 0 0"/>
+      <axis xyz="-1 0 0" />
+      <limit lower="-${radians(360)}" upper="${radians(360)}" effort="18.0" velocity="${radians(720)}" />
+    </joint>
+    <!-- end of joint list -->
+
+    <!-- ROS base_link to Robot Manufacturer (Motoman) World Coordinates transform -->
+    <link name="${prefix}base" />
+    <joint name="${prefix}base_link-base" type="fixed">
+        <parent link="${prefix}base_link"/>
+        <child link="${prefix}base"/>
+        <origin xyz="0 0 0.330" rpy="0 0 0"/>
+    </joint>
+
+    <!-- ROS-Industrial 'flange' frame: attachment point for EEF models -->
+    <link name="${prefix}flange" />
+    <joint name="${prefix}joint_6_t-flange" type="fixed">
+      <parent link="${prefix}link_6_t" />
+      <child link="${prefix}flange" />
+      <origin xyz="0 0 0" rpy="0 0 0" />
+    </joint>
+
+    <!-- ROS-Industrial 'tool0' frame: all-zeros tool frame -->
+    <link name="${prefix}tool0"/>
+    <joint name="${prefix}joint_6_t-tool0" type="fixed">
+        <parent link="${prefix}link_6_t"/>
+        <child link="${prefix}tool0"/>
+        <origin xyz="0 0 0" rpy="${radians(180)} ${radians(-90)} 0"/>
+    </joint>
+
+  </xacro:macro>
+</robot>

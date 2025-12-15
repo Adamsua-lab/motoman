@@ -37,23 +37,11 @@
     <None Include="FS100LinkerArguments.mps">
       <Filter>Compile Settings</Filter>
     </None>
-    <None Include="RosSetupValidation.dnLib">
-      <Filter>MotoPlus Libraries</Filter>
-    </None>
-    <None Include="RosSetupValidation.fsLib">
-      <Filter>MotoPlus Libraries</Filter>
-    </None>
-    <None Include="RosSetupValidation.mpLib">
-      <Filter>MotoPlus Libraries</Filter>
-    </None>
     <None Include="YRC1000CompilerArguments.mps">
       <Filter>Compile Settings</Filter>
     </None>
     <None Include="YRC1000LinkerArguments.mps">
       <Filter>Compile Settings</Filter>
-    </None>
-    <None Include="RosSetupValidation.yrcLib">
-      <Filter>MotoPlus Libraries</Filter>
     </None>
     <None Include="ParameterExtraction.dnLib">
       <Filter>MotoPlus Libraries</Filter>
@@ -67,7 +55,7 @@
     <None Include="ParameterExtraction.yrcLib">
       <Filter>MotoPlus Libraries</Filter>
     </None>
-    <None Include="ParameterExtraction.yrcmlib">
+    <None Include="ParameterExtraction.yrcmLib">
       <Filter>MotoPlus Libraries</Filter>
     </None>
     <None Include="YRC1000uCompilerArguments.mps">
@@ -75,9 +63,6 @@
     </None>
     <None Include="YRC1000uLinkerArguments.mps">
       <Filter>Compile Settings</Filter>
-    </None>
-    <None Include="RosSetupValidation.yrcmlib">
-      <Filter>MotoPlus Libraries</Filter>
     </None>
   </ItemGroup>
   <ItemGroup>
@@ -100,6 +85,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="IoServer.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="debug.c">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
@@ -125,13 +113,13 @@
     <ClInclude Include="ParameterTypes.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="RosSetupValidation.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="IoServer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MotoROS.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="debug.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>

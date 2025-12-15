@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 2.8.3)
+cmake_minimum_required(VERSION 3.0.2)
 project(motoman_msgs)
 
 find_package(catkin
@@ -14,10 +14,10 @@ add_message_files(
     msg
   FILES
     DynamicJointPoint.msg
-    DynamicJointsGroup.msg
     DynamicJointState.msg
     DynamicJointTrajectory.msg
     DynamicJointTrajectoryFeedback.msg
+    DynamicJointsGroup.msg
 )
 
 add_service_files(
@@ -25,6 +25,13 @@ add_service_files(
     srv
   FILES
     CmdJointTrajectoryEx.srv
+    ReadGroupIO.srv
+    ReadMRegister.srv
+    ReadSingleIO.srv
+    SelectTool.srv
+    WriteGroupIO.srv
+    WriteMRegister.srv
+    WriteSingleIO.srv
 )
 
 generate_messages(

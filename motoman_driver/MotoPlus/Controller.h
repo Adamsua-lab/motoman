@@ -98,6 +98,13 @@ typedef enum
 	IO_ROBOTSTATUS_ESTOP_CTRL,
 	IO_ROBOTSTATUS_WAITING_ROS,
 	IO_ROBOTSTATUS_INECOMODE,
+#if (YRC1000||YRC1000u)
+	IO_ROBOTSTATUS_PFL_STOP,
+	IO_ROBOTSTATUS_PFL_ESCAPE,
+	IO_ROBOTSTATUS_PFL_AVOIDING,
+	IO_ROBOTSTATUS_PFL_AVOID_JOINT,
+	IO_ROBOTSTATUS_PFL_AVOID_TRANS,
+#endif
 	IO_ROBOTSTATUS_MAX
 } IoStatusIndex;
  
@@ -112,9 +119,11 @@ typedef struct
 	MP_IO_INFO ioStatusAddr[IO_ROBOTSTATUS_MAX];			// Array of Specific Input Address representing the I/O status
 	USHORT ioStatus[IO_ROBOTSTATUS_MAX];					// Array storing the current status of the controller
 	int alarmCode;											// Alarm number currently active
-	BOOL bRobotJobReady;									// Boolean indicating that the controller is ready for increment move
-	BOOL bRobotJobReadyRaised;								// Indicates that the signal was raised since operating was resumed
+	BOOL bRobotJobReady;									// Indicates the robot job is on the WAIT command (ready for motion)
 	BOOL bStopMotion;										// Flag to stop motion
+	BOOL bPFLEnabled;										// Flag indicating that the controller has the PFL option enabled
+	BOOL bPFLduringRosMove;									// Flag to keep track PFL activation during RosMotion
+	BOOL bMpIncMoveError;									// Flag indicating that the incremental motion API failed
 
 	// Connection Server
 	int tidConnectionSrv;
@@ -124,7 +133,7 @@ typedef struct
 	int	tidIoConnections[MAX_IO_CONNECTIONS];				// ThreadId array for Io Server
 
 	// State Server Connection
-	int tidStateSendState;  								// ThreadId of thread sending the controller state
+	int tidStateSendState[MAX_STATE_CONNECTIONS];			// ThreadId of thread sending the controller state
 	int	sdStateConnections[MAX_STATE_CONNECTIONS];			// Socket Descriptor array for State Server
 
 	// Motion Server Connection
@@ -159,6 +168,7 @@ extern BOOL Ros_Controller_IsEcoMode(Controller* controller);
 extern BOOL Ros_Controller_IsEStop(Controller* controller);
 extern BOOL Ros_Controller_IsWaitingRos(Controller* controller);
 extern BOOL Ros_Controller_IsMotionReady(Controller* controller);
+extern BOOL Ros_Controller_IsPflActive(Controller* controller);
 extern int Ros_Controller_GetNotReadySubcode(Controller* controller);
 extern int Ros_Controller_StatusToMsg(Controller* controller, SimpleMsg* sendMsg);
 

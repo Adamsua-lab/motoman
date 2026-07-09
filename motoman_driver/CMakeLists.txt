@@ -293,4 +293,7 @@ if(CATKIN_ENABLE_TESTING)
 
   find_package(roslaunch REQUIRED)
   roslaunch_add_file_check(tests/roslaunch_test_io_relay.xml)
+
+  catkin_add_gtest(test_trajectory_point_fifo test/test_trajectory_point_fifo.cpp)
+  target_link_libraries(test_trajectory_point_fifo gtest_main pthread)
 endif()

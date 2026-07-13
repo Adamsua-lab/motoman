@@ -254,8 +254,11 @@ bool MotomanJointTrajectoryStreamer::create_message(int seq, const trajectory_ms
 
   // copy scalar data
   msg_data.setRobotID(robot_id_);
-  msg_data.setSequence(seq);
-  msg_data.setTime(pt.time_from_start.toSec());
+  // rebase seq/time to continue the running STREAMING session (spike 2d);
+  // session_seq_count_/session_time_base_ are 0 for a fresh IDLE replace, so
+  // this is a no-op there and only takes effect for an append.
+  msg_data.setSequence(seq + static_cast<int>(this->session_seq_count_));
+  msg_data.setTime(pt.time_from_start.toSec() + this->session_time_base_);
 
 
   // convert to message
@@ -333,8 +336,11 @@ bool MotomanJointTrajectoryStreamer::create_message_ex(int seq, const motoman_ms
 
     // copy scalar data
     msg_data.setRobotID(pt.group_number);
-    msg_data.setSequence(seq);
-    msg_data.setTime(pt.time_from_start.toSec());
+    // rebase seq/time to continue the running STREAMING session (spike 2d);
+    // session_seq_count_/session_time_base_ are 0 for a fresh IDLE replace, so
+    // this is a no-op there and only takes effect for an append.
+    msg_data.setSequence(seq + static_cast<int>(this->session_seq_count_));
+    msg_data.setTime(pt.time_from_start.toSec() + this->session_time_base_);
 
     // convert to message
     msg_data_vector.push_back(msg_data);
@@ -342,7 +348,7 @@ bool MotomanJointTrajectoryStreamer::create_message_ex(int seq, const motoman_ms
 
   msg_data_ex.setMultiJointTrajPtData(msg_data_vector);
   msg_data_ex.setNumGroups(num_groups);
-  msg_data_ex.setSequence(seq);
+  msg_data_ex.setSequence(seq + static_cast<int>(this->session_seq_count_));
   jtpf_msg_ex.init(msg_data_ex);
 
   return jtpf_msg_ex.toRequest(*msg);  // assume "request" COMM_TYPE for now
@@ -389,8 +395,11 @@ bool MotomanJointTrajectoryStreamer::create_message(int seq, const motoman_msgs:
   // copy scalar data
   msg_data.setRobotID(pt.group_number);
 
-  msg_data.setSequence(seq);
-  msg_data.setTime(pt.time_from_start.toSec());
+  // rebase seq/time to continue the running STREAMING session (spike 2d);
+  // session_seq_count_/session_time_base_ are 0 for a fresh IDLE replace, so
+  // this is a no-op there and only takes effect for an append.
+  msg_data.setSequence(seq + static_cast<int>(this->session_seq_count_));
+  msg_data.setTime(pt.time_from_start.toSec() + this->session_time_base_);
 
   // convert to message
   JointTrajPtFullMessage jtpf_msg;
@@ -487,11 +496,32 @@ void MotomanJointTrajectoryStreamer::streamingThread()
       break;
 
     case TransferStates::STREAMING:
-      if (this->current_point_ >= static_cast<int>(this->current_traj_.size()))
+      // Top up the FIFO from any overflow (spike binding decision #6: keeps an
+      // arbitrary-length IDLE replace fill, or a burst append, draining
+      // correctly instead of being truncated by FIFO capacity).
+      this->refillFifoLocked();
+
+      if (!this->has_in_flight_point_)
       {
-        ROS_INFO("Trajectory streaming complete, setting state to IDLE");
-        this->state_ = TransferStates::IDLE;
-        break;
+        // Only pop a NEW point when there is no point already awaiting a
+        // reply -- a BUSY retry below must resend the SAME point, not
+        // consume the next one from the FIFO.
+        if (!this->fifo_.pop(this->in_flight_point_))
+        {
+          if (this->fifo_.onEmpty() == motoman::trajectory_point_fifo::DrainOutcome::COMPLETE)
+          {
+            ROS_INFO("Trajectory streaming complete, setting state to IDLE");
+            this->state_ = TransferStates::IDLE;
+          }
+          else
+          {
+            ROS_ERROR("Streaming underrun: point buffer emptied before END while arc active; "
+                      "stopping motion");
+            trajectoryStop();
+          }
+          break;
+        }
+        this->has_in_flight_point_ = true;
       }
 
       is_connected = false;
@@ -509,7 +539,7 @@ void MotomanJointTrajectoryStreamer::streamingThread()
         break;
       }
 
-      tmpMsg = this->current_traj_[this->current_point_];
+      tmpMsg = this->in_flight_point_;
       msg.init(tmpMsg.getMessageType(), CommTypes::SERVICE_REQUEST,
                ReplyTypes::INVALID, tmpMsg.getData());  // set commType=REQUEST
 
@@ -531,23 +561,23 @@ void MotomanJointTrajectoryStreamer::streamingThread()
         {
           ROS_ERROR("Aborting trajectory: Unable to parse JointTrajectoryPoint reply");
           this->state_ = TransferStates::IDLE;
+          this->has_in_flight_point_ = false;
           break;
         }
 
         if (reply_status.reply_.getResult() == MotionReplyResults::SUCCESS)
         {
-          ROS_DEBUG("Point[%d of %d] sent to controller",
-                    this->current_point_, static_cast<int>(this->current_traj_.size()));
-          this->current_point_++;
+          ROS_DEBUG("Point sent to controller, %d points buffered", static_cast<int>(this->fifo_.size()));
+          this->has_in_flight_point_ = false;
         }
         else if (reply_status.reply_.getResult() == MotionReplyResults::BUSY)
-          break;  // silently retry sending this point
+          break;  // silently retry sending this point (in_flight_point_ retained)
         else
         {
-          ROS_ERROR_STREAM("Aborting Trajectory.  Failed to send point"
-                           << " (#" << this->current_point_ << "): "
+          ROS_ERROR_STREAM("Aborting Trajectory.  Failed to send point: "
                            << MotomanMotionCtrl::getErrorString(reply_status.reply_));
           this->state_ = TransferStates::IDLE;
+          this->has_in_flight_point_ = false;
           break;
         }
       }
@@ -567,6 +597,7 @@ void MotomanJointTrajectoryStreamer::streamingThread()
 void MotomanJointTrajectoryStreamer::trajectoryStop()
 {
   this->state_ = TransferStates::IDLE;  // stop sending trajectory points
+  this->has_in_flight_point_ = false;
   // SmplMsgConnection is not thread safe, so lock first
   // NOTE: motion_ctrl_ uses the SmplMsgConnection here
   const std::lock_guard<std::mutex> lock{smpl_msg_conx_mutex_};

@@ -52,7 +52,6 @@ bool JointTrajectoryStreamer::init(SmplMsgConnection* connection, const std::map
   rtn &= JointTrajectoryInterface::init(connection, robot_groups, velocity_limits);
 
   this->mutex_.lock();
-  this->current_point_ = 0;
   this->state_ = TransferStates::IDLE;
   this->streaming_thread_ =
     new boost::thread(boost::bind(&JointTrajectoryStreamer::streamingThread, this));
@@ -72,7 +71,6 @@ bool JointTrajectoryStreamer::init(SmplMsgConnection* connection, const std::vec
   rtn &= JointTrajectoryInterface::init(connection, joint_names, velocity_limits);
 
   this->mutex_.lock();
-  this->current_point_ = 0;
   this->state_ = TransferStates::IDLE;
   this->streaming_thread_ =
     new boost::thread(boost::bind(&JointTrajectoryStreamer::streamingThread, this));
@@ -98,10 +96,40 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
   if (TransferStates::IDLE != state)
   {
     if (msg->points.empty())
+    {
       ROS_INFO("Empty trajectory received, canceling current trajectory");
-    else
-      ROS_ERROR("Trajectory splicing not yet implemented, stopping current motion.");
+      this->mutex_.lock();
+      trajectoryStop();
+      this->mutex_.unlock();
+      return;
+    }
 
+    const std::string &frame_id = msg->header.frame_id;
+    if (frame_id == MOTOMAN_STREAM_APPEND || frame_id == MOTOMAN_STREAM_END)
+    {
+      // append to the running stream: renumber sequence and rebase time so
+      // the session's wire-level sequence/time keep increasing monotonically
+      // (spike 2d) instead of restarting at 0 per incoming ROS message.
+      std::vector<SimpleMessage> append_msgs;
+      if (!trajectory_to_msgs(msg, &append_msgs))
+        return;
+
+      this->mutex_.lock();
+      this->enqueuePointsLocked(append_msgs);
+      this->session_seq_count_ += append_msgs.size();
+      this->session_time_base_ += msg->points.back().groups[0].time_from_start.toSec();
+      if (frame_id == MOTOMAN_STREAM_END)
+      {
+        if (this->pending_overflow_.empty())
+          this->fifo_.markEnd();
+        else
+          this->pending_end_ = true;
+      }
+      this->mutex_.unlock();
+      return;
+    }
+
+    ROS_ERROR("Trajectory splicing not yet implemented, stopping current motion.");
     this->mutex_.lock();
     trajectoryStop();
     this->mutex_.unlock();
@@ -114,10 +142,18 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
     return;
   }
 
+  // begin a new streaming session: sequence/time continue from zero
+  this->session_seq_count_ = 0;
+  this->session_time_base_ = 0.0;
+
   // calc new trajectory
   std::vector<SimpleMessage> new_traj_msgs;
   if (!trajectory_to_msgs(msg, &new_traj_msgs))
     return;
+
+  // track session totals, in case a later append needs to continue them
+  this->session_seq_count_ = new_traj_msgs.size();
+  this->session_time_base_ = msg->points.back().groups[0].time_from_start.toSec();
 
   // send command messages to robot
   send_to_robot(new_traj_msgs);
@@ -134,10 +170,40 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
   if (TransferStates::IDLE != state)
   {
     if (msg->points.empty())
+    {
       ROS_INFO("Empty trajectory received, canceling current trajectory");
-    else
-      ROS_ERROR("Trajectory splicing not yet implemented, stopping current motion.");
+      this->mutex_.lock();
+      trajectoryStop();
+      this->mutex_.unlock();
+      return;
+    }
 
+    const std::string &frame_id = msg->header.frame_id;
+    if (frame_id == MOTOMAN_STREAM_APPEND || frame_id == MOTOMAN_STREAM_END)
+    {
+      // append to the running stream: renumber sequence and rebase time so
+      // the session's wire-level sequence/time keep increasing monotonically
+      // (spike 2d) instead of restarting at 0 per incoming ROS message.
+      std::vector<SimpleMessage> append_msgs;
+      if (!trajectory_to_msgs(msg, &append_msgs))
+        return;
+
+      this->mutex_.lock();
+      this->enqueuePointsLocked(append_msgs);
+      this->session_seq_count_ += append_msgs.size();
+      this->session_time_base_ += msg->points.back().time_from_start.toSec();
+      if (frame_id == MOTOMAN_STREAM_END)
+      {
+        if (this->pending_overflow_.empty())
+          this->fifo_.markEnd();
+        else
+          this->pending_end_ = true;
+      }
+      this->mutex_.unlock();
+      return;
+    }
+
+    ROS_ERROR("Trajectory splicing not yet implemented, stopping current motion.");
     this->mutex_.lock();
     trajectoryStop();
     this->mutex_.unlock();
@@ -150,10 +216,18 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
     return;
   }
 
+  // begin a new streaming session: sequence/time continue from zero
+  this->session_seq_count_ = 0;
+  this->session_time_base_ = 0.0;
+
   // calc new trajectory
   std::vector<SimpleMessage> new_traj_msgs;
   if (!trajectory_to_msgs(msg, &new_traj_msgs))
     return;
+
+  // track session totals, in case a later append needs to continue them
+  this->session_seq_count_ = new_traj_msgs.size();
+  this->session_time_base_ = msg->points.back().time_from_start.toSec();
 
   // send command messages to robot
   send_to_robot(new_traj_msgs);
@@ -165,14 +239,57 @@ bool JointTrajectoryStreamer::send_to_robot(const std::vector<SimpleMessage>& me
   this->mutex_.lock();
   {
     ROS_INFO("Executing trajectory of size: %d", static_cast<int>(messages.size()));
-    this->current_traj_ = messages;
-    this->current_point_ = 0;
+    // Fresh replace fill: open a new session and enqueue the whole trajectory.
+    // A trajectory longer than the FIFO's capacity overflows into
+    // pending_overflow_ (drained by the streaming thread as room frees up) so
+    // that ANY length trajectory still gets the download interface's
+    // replace-then-run-then-IDLE semantics, unchanged from today.
+    this->fifo_.open();
+    this->pending_overflow_.clear();
+    this->pending_end_ = false;
+    this->has_in_flight_point_ = false;
+
+    this->enqueuePointsLocked(messages);
+
+    if (this->pending_overflow_.empty())
+      this->fifo_.markEnd();
+    else
+      this->pending_end_ = true;
+
     this->state_ = TransferStates::STREAMING;
     this->streaming_start_ = ros::Time::now();
   }
   this->mutex_.unlock();
 
   return true;
+}
+
+void JointTrajectoryStreamer::enqueuePointsLocked(const std::vector<SimpleMessage>& points)
+{
+  for (size_t i = 0; i < points.size(); ++i)
+  {
+    // Only try the FIFO directly if nothing is already waiting in the
+    // overflow queue -- otherwise a direct push here would jump this point
+    // ahead of earlier still-pending points, corrupting order.
+    if (this->pending_overflow_.empty() && this->fifo_.push(points[i]))
+      continue;
+    this->pending_overflow_.push_back(points[i]);
+  }
+}
+
+void JointTrajectoryStreamer::refillFifoLocked()
+{
+  while (!this->pending_overflow_.empty() && !this->fifo_.full())
+  {
+    this->fifo_.push(this->pending_overflow_.front());
+    this->pending_overflow_.pop_front();
+  }
+
+  if (this->pending_overflow_.empty() && this->pending_end_)
+  {
+    this->fifo_.markEnd();
+    this->pending_end_ = false;
+  }
 }
 
 bool JointTrajectoryStreamer::trajectory_to_msgs(const trajectory_msgs::JointTrajectoryConstPtr& traj,
@@ -182,8 +299,11 @@ bool JointTrajectoryStreamer::trajectory_to_msgs(const trajectory_msgs::JointTra
   if (!JointTrajectoryInterface::trajectory_to_msgs(traj, msgs))
     return false;
 
-  // pad trajectory as required for minimum streaming buffer size
-  if (!msgs->empty() && (msgs->size() < (size_t)min_buffer_size_))
+  // pad trajectory as required for minimum streaming buffer size.
+  // Only applies to a fresh (IDLE) replace fill: padding a live append
+  // (state_ == STREAMING) would inject duplicate/frozen points mid-arc.
+  if (this->state_ != TransferStates::STREAMING &&
+      !msgs->empty() && (msgs->size() < (size_t)min_buffer_size_))
   {
     ROS_DEBUG("Padding trajectory: current(%d) => minimum(%d)", static_cast<int>(msgs->size()), min_buffer_size_);
     while (msgs->size() < (size_t)min_buffer_size_)
@@ -200,8 +320,11 @@ bool JointTrajectoryStreamer::trajectory_to_msgs(const motoman_msgs::DynamicJoin
   if (!JointTrajectoryInterface::trajectory_to_msgs(traj, msgs))
     return false;
 
-  // pad trajectory as required for minimum streaming buffer size
-  if (!msgs->empty() && (msgs->size() < (size_t)min_buffer_size_))
+  // pad trajectory as required for minimum streaming buffer size.
+  // Only applies to a fresh (IDLE) replace fill: padding a live append
+  // (state_ == STREAMING) would inject duplicate/frozen points mid-arc.
+  if (this->state_ != TransferStates::STREAMING &&
+      !msgs->empty() && (msgs->size() < (size_t)min_buffer_size_))
   {
     ROS_DEBUG("Padding trajectory: current(%d) => minimum(%d)", static_cast<int>(msgs->size()), min_buffer_size_);
     while (msgs->size() < (size_t)min_buffer_size_)
@@ -249,11 +372,26 @@ void JointTrajectoryStreamer::streamingThread()
       break;
 
     case TransferStates::STREAMING:
-      if (this->current_point_ >= static_cast<int>(this->current_traj_.size()))
+      this->refillFifoLocked();
+
+      if (!this->has_in_flight_point_)
       {
-        ROS_INFO("Trajectory streaming complete, setting state to IDLE");
-        this->state_ = TransferStates::IDLE;
-        break;
+        if (!this->fifo_.pop(this->in_flight_point_))
+        {
+          if (this->fifo_.onEmpty() == motoman::trajectory_point_fifo::DrainOutcome::COMPLETE)
+          {
+            ROS_INFO("Trajectory streaming complete, setting state to IDLE");
+            this->state_ = TransferStates::IDLE;
+          }
+          else
+          {
+            ROS_ERROR("Streaming underrun: point buffer emptied before END while arc active; "
+                      "stopping motion");
+            trajectoryStop();
+          }
+          break;
+        }
+        this->has_in_flight_point_ = true;
       }
 
       if (!this->connection_->isConnected())
@@ -263,16 +401,15 @@ void JointTrajectoryStreamer::streamingThread()
         break;
       }
 
-      tmpMsg = this->current_traj_[this->current_point_];
+      tmpMsg = this->in_flight_point_;
       msg.init(tmpMsg.getMessageType(), CommTypes::SERVICE_REQUEST,
                ReplyTypes::INVALID, tmpMsg.getData());  // set commType=REQUEST
 
       ROS_DEBUG("Sending joint trajectory point");
       if (this->connection_->sendAndReceiveMsg(msg, reply, false))
       {
-        ROS_INFO("Point[%d of %d] sent to controller",
-                 this->current_point_, static_cast<int>(this->current_traj_.size()));
-        this->current_point_++;
+        ROS_INFO("Point sent to controller, %d points buffered", static_cast<int>(this->fifo_.size()));
+        this->has_in_flight_point_ = false;
       }
       else
         ROS_WARN("Failed sent joint point, will try again");
@@ -296,6 +433,7 @@ void JointTrajectoryStreamer::trajectoryStop()
 
   ROS_DEBUG("Stop command sent, entering idle mode");
   this->state_ = TransferStates::IDLE;
+  this->has_in_flight_point_ = false;
 }
 
 }  // namespace joint_trajectory_streamer

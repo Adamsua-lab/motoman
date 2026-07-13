@@ -34,6 +34,8 @@
 
 #include <boost/thread/thread.hpp>
 #include "motoman_driver/industrial_robot_client/joint_trajectory_interface.h"
+#include "motoman_driver/trajectory_point_fifo.h"
+#include <deque>
 #include <map>
 #include <vector>
 #include <string>
@@ -56,6 +58,24 @@ enum TransferState
 }
 typedef TransferStates::TransferState TransferState;
 
+// ROS-layer sentinel values carried in Header.frame_id to signal streaming
+// intent while state_ == STREAMING. MotoROS rejects any negative wire-level
+// `sequence` value (see docs/superpowers/spikes/2026-07-08-fs100-append-model.md,
+// Step 2a), so these live purely at the ROS-message layer, never on the wire.
+//   - MOTOMAN_STREAM_APPEND: append these points to the running stream.
+//   - MOTOMAN_STREAM_END: append these points (if any), then close the stream.
+// A non-empty trajectory received while STREAMING with neither sentinel is
+// today's "splicing not yet implemented" abort (legacy senders unaffected).
+const std::string MOTOMAN_STREAM_APPEND = "MOTOMAN_STREAM_APPEND";
+const std::string MOTOMAN_STREAM_END = "MOTOMAN_STREAM_END";
+
+// Software-watermark FIFO sizing (spike Step 3): sized against ROS-side
+// producer/network jitter only. The FS100 controller itself only ever
+// buffers one point ahead (BUSY-gated), so this is not a controller-depth
+// number.
+const std::size_t FIFO_CAPACITY = 100;
+const std::size_t FIFO_LOW_WATER = 20;
+
 /**
  * \brief Message handler that streams joint trajectories to the robot controller
  */
@@ -77,7 +97,9 @@ public:
    *
    * \param min_buffer_size minimum number of points as required by robot implementation
    */
-  explicit JointTrajectoryStreamer(int min_buffer_size = 1) : min_buffer_size_(min_buffer_size) {}
+  explicit JointTrajectoryStreamer(int min_buffer_size = 1)
+    : fifo_(FIFO_CAPACITY, FIFO_LOW_WATER), pending_end_(false), session_seq_count_(0),
+      session_time_base_(0.0), has_in_flight_point_(false), min_buffer_size_(min_buffer_size) {}
 
   /**
    * \brief Class initializer
@@ -129,10 +151,29 @@ public:
 protected:
   void trajectoryStop();
 
+  // Append `points` to the running stream: prefer the FIFO directly, but fall
+  // back to the unbounded overflow queue if the FIFO is full OR the overflow
+  // queue already holds earlier points (to preserve order). This is what lets
+  // an arbitrary-length trajectory received while IDLE still replace-then-run
+  // to completion (Global Constraint / spike binding decision #6), since the
+  // FIFO's own capacity is a software watermark, not a hard cap. Caller must
+  // hold mutex_.
+  void enqueuePointsLocked(const std::vector<SimpleMessage>& points);
+
+  // Move points from the overflow queue into the FIFO as room frees up, and
+  // finalize a deferred markEnd() once the overflow queue is fully drained.
+  // Caller must hold mutex_.
+  void refillFifoLocked();
+
   boost::thread* streaming_thread_;
   boost::mutex mutex_;
-  int current_point_;
-  std::vector<SimpleMessage> current_traj_;
+  motoman::trajectory_point_fifo::TrajectoryPointFifo<SimpleMessage> fifo_;
+  std::deque<SimpleMessage> pending_overflow_;
+  bool pending_end_;            // markEnd() deferred until pending_overflow_ drains
+  std::size_t session_seq_count_;  // cumulative # points assigned a sequence this session
+  double session_time_base_;       // cumulative time_from_start (sec) of last point assigned
+  bool has_in_flight_point_;       // true while a popped point awaits SUCCESS (BUSY retry)
+  SimpleMessage in_flight_point_;
   TransferState state_;
   ros::Time streaming_start_;
   int min_buffer_size_;

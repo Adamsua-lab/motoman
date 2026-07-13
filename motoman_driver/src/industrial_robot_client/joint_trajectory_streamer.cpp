@@ -210,10 +210,21 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
   this->mutex_.lock();
   this->session_seq_count_ = new_traj_msgs.size();
   this->session_time_base_ = msg->points.back().groups[0].time_from_start.toSec();
+  // Open-for-streaming: an APPEND-sentinel batch received while IDLE opens
+  // the stream and keeps it open (send_to_robot consumes this flag and skips
+  // markEnd), so subsequent APPEND/END batches are accepted. Un-sentineled
+  // or END-sentineled IDLE trajectories keep the one-shot download semantics.
+  this->open_stream_request_ = (msg->header.frame_id == MOTOMAN_STREAM_APPEND);
   this->mutex_.unlock();
 
   // send command messages to robot
   send_to_robot(new_traj_msgs);
+
+  // defensive: send_to_robot consumes the flag; this also clears it if the
+  // derived override failed before the base fill ran (controllerReady()).
+  this->mutex_.lock();
+  this->open_stream_request_ = false;
+  this->mutex_.unlock();
 }
 
 void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTrajectoryConstPtr &msg)
@@ -341,10 +352,21 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
   this->mutex_.lock();
   this->session_seq_count_ = new_traj_msgs.size();
   this->session_time_base_ = msg->points.back().time_from_start.toSec();
+  // Open-for-streaming: an APPEND-sentinel batch received while IDLE opens
+  // the stream and keeps it open (send_to_robot consumes this flag and skips
+  // markEnd), so subsequent APPEND/END batches are accepted. Un-sentineled
+  // or END-sentineled IDLE trajectories keep the one-shot download semantics.
+  this->open_stream_request_ = (msg->header.frame_id == MOTOMAN_STREAM_APPEND);
   this->mutex_.unlock();
 
   // send command messages to robot
   send_to_robot(new_traj_msgs);
+
+  // defensive: send_to_robot consumes the flag; this also clears it if the
+  // derived override failed before the base fill ran (controllerReady()).
+  this->mutex_.lock();
+  this->open_stream_request_ = false;
+  this->mutex_.unlock();
 }
 
 bool JointTrajectoryStreamer::send_to_robot(const std::vector<SimpleMessage>& messages)
@@ -358,6 +380,11 @@ bool JointTrajectoryStreamer::send_to_robot(const std::vector<SimpleMessage>& me
     // pending_overflow_ (drained by the streaming thread as room frees up) so
     // that ANY length trajectory still gets the download interface's
     // replace-then-run-then-IDLE semantics, unchanged from today.
+    // Consume the open-for-streaming request (set by jointTrajectoryCB for an
+    // APPEND-sentinel batch received while IDLE).
+    bool keep_open = this->open_stream_request_;
+    this->open_stream_request_ = false;
+
     this->fifo_.open();
     this->pending_overflow_.clear();
     this->pending_end_ = false;
@@ -365,10 +392,19 @@ bool JointTrajectoryStreamer::send_to_robot(const std::vector<SimpleMessage>& me
 
     this->enqueuePointsLocked(messages);
 
-    if (this->pending_overflow_.empty())
-      this->fifo_.markEnd();
-    else
-      this->pending_end_ = true;
+    if (!keep_open)
+    {
+      if (this->pending_overflow_.empty())
+        this->fifo_.markEnd();
+      else
+        this->pending_end_ = true;
+    }
+    // else: open-for-streaming — leave the stream open (no markEnd, no
+    // pending_end_) so subsequent APPEND/END batches are accepted. An open
+    // batch longer than FIFO capacity leaves pending_overflow_ to drain
+    // WITHOUT pending_end_ (the stream is still open). A stream opened this
+    // way and never fed drains => UNDERRUN => stop + fault (designed
+    // failsafe, see producer contract in the header).
 
     this->state_ = TransferStates::STREAMING;
     this->streaming_start_ = ros::Time::now();

@@ -68,6 +68,16 @@ typedef TransferStates::TransferState TransferState;
 // today's "splicing not yet implemented" abort (legacy senders unaffected).
 //
 // Producer contract for append batches (spike 2d):
+//   - The producer OPENS a stream by sending the first (non-empty) batch with
+//     the APPEND sentinel while the driver is IDLE: the FIFO is opened and
+//     filled but NOT marked ended, so subsequent APPEND/END batches are
+//     accepted. A stream opened this way and never fed will drain =>
+//     UNDERRUN => stop + fault (designed failsafe, not a bug). An
+//     un-sentineled trajectory while IDLE keeps today's one-shot
+//     open+fill+markEnd download semantics; an END-sentineled trajectory
+//     while IDLE is treated as that same one-shot path (single-batch stream).
+//   - The IDLE open batch IS start-position checked (robot at standstill);
+//     only mid-stream (STREAMING) append batches skip that check.
 //   - time_from_start values in an APPEND/END batch are LOCAL to that batch
 //     and are rebased by the session's cumulative time base. They must be
 //     strictly increasing AND strictly positive (first point > 0), otherwise
@@ -112,7 +122,7 @@ public:
   explicit JointTrajectoryStreamer(int min_buffer_size = 1)
     : fifo_(FIFO_CAPACITY, FIFO_LOW_WATER), pending_end_(false), session_seq_count_(0),
       session_time_base_(0.0), has_in_flight_point_(false), validating_append_batch_(false),
-      min_buffer_size_(min_buffer_size) {}
+      open_stream_request_(false), min_buffer_size_(min_buffer_size) {}
 
   /**
    * \brief Class initializer
@@ -190,6 +200,9 @@ protected:
                                    // (set/cleared under mutex_ around trajectory_to_msgs in the
                                    // append branch); derived is_valid skips the
                                    // start-at-current-position check when set
+  bool open_stream_request_;       // set by jointTrajectoryCB (IDLE + APPEND sentinel) just
+                                   // before send_to_robot; consumed there under mutex_ =>
+                                   // the fill leaves the stream open (no markEnd/pending_end)
   SimpleMessage in_flight_point_;
   TransferState state_;
   ros::Time streaming_start_;

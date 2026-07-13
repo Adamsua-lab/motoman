@@ -66,6 +66,18 @@ typedef TransferStates::TransferState TransferState;
 //   - MOTOMAN_STREAM_END: append these points (if any), then close the stream.
 // A non-empty trajectory received while STREAMING with neither sentinel is
 // today's "splicing not yet implemented" abort (legacy senders unaffected).
+//
+// Producer contract for append batches (spike 2d):
+//   - time_from_start values in an APPEND/END batch are LOCAL to that batch
+//     and are rebased by the session's cumulative time base. They must be
+//     strictly increasing AND strictly positive (first point > 0), otherwise
+//     the batch is rejected loudly: a rebased time that does not advance past
+//     the last committed time would be silently no-op'd by the controller
+//     (zero motion increments, worse than an explicit error).
+//   - Wire-level sequence renumbering is handled internally; producers always
+//     number batches locally from 0.
+//   - Once an END batch has been received, further APPEND/END batches are
+//     rejected until the stream drains and the state returns to IDLE.
 const std::string MOTOMAN_STREAM_APPEND = "MOTOMAN_STREAM_APPEND";
 const std::string MOTOMAN_STREAM_END = "MOTOMAN_STREAM_END";
 

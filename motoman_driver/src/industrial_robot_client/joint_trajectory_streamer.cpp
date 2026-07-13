@@ -107,14 +107,58 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
     const std::string &frame_id = msg->header.frame_id;
     if (frame_id == MOTOMAN_STREAM_APPEND || frame_id == MOTOMAN_STREAM_END)
     {
+      // Lock for the whole append path: the ended/monotonicity checks, the
+      // session-counter reads inside trajectory_to_msgs (create_message), the
+      // enqueue, and the counter updates must be atomic w.r.t. the streaming
+      // thread and other callbacks.
+      this->mutex_.lock();
+
+      // Reject once the session has already seen END: the FIFO rejects pushes
+      // after markEnd(), so accepting this batch could only ever drop points
+      // silently (spike 2d failure class). Counters untouched.
+      if (this->pending_end_ || this->fifo_.ended())
+      {
+        ROS_ERROR("Rejecting appended trajectory: stream has already received END; "
+                  "wait for the current stream to drain to IDLE before starting a new one");
+        this->mutex_.unlock();
+        return;
+      }
+
+      // Producer contract (spike 2d, see header): batch-local time_from_start
+      // must be strictly increasing and strictly positive, or the rebased time
+      // would not advance past the last committed time and the controller
+      // would silently produce zero motion increments.
+      double prev_time = 0.0;
+      bool times_ok = true;
+      for (size_t i = 0; i < msg->points.size(); ++i)
+      {
+        double t = msg->points[i].groups[0].time_from_start.toSec();
+        if (t <= prev_time)
+        {
+          times_ok = false;
+          break;
+        }
+        prev_time = t;
+      }
+      if (!times_ok)
+      {
+        ROS_ERROR("Rejecting appended trajectory: time_from_start values must be strictly "
+                  "increasing and strictly positive within an append batch (rebased time would "
+                  "not advance; controller would silently produce zero motion)");
+        this->mutex_.unlock();
+        return;
+      }
+
       // append to the running stream: renumber sequence and rebase time so
       // the session's wire-level sequence/time keep increasing monotonically
       // (spike 2d) instead of restarting at 0 per incoming ROS message.
       std::vector<SimpleMessage> append_msgs;
       if (!trajectory_to_msgs(msg, &append_msgs))
+      {
+        this->mutex_.unlock();
         return;
+      }
 
-      this->mutex_.lock();
       this->enqueuePointsLocked(append_msgs);
       this->session_seq_count_ += append_msgs.size();
       this->session_time_base_ += msg->points.back().groups[0].time_from_start.toSec();
@@ -143,8 +187,13 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
   }
 
   // begin a new streaming session: sequence/time continue from zero
+  // (cannot hold mutex_ across trajectory_to_msgs + send_to_robot here:
+  // send_to_robot locks mutex_ itself, so counter writes are locked
+  // individually)
+  this->mutex_.lock();
   this->session_seq_count_ = 0;
   this->session_time_base_ = 0.0;
+  this->mutex_.unlock();
 
   // calc new trajectory
   std::vector<SimpleMessage> new_traj_msgs;
@@ -152,8 +201,10 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
     return;
 
   // track session totals, in case a later append needs to continue them
+  this->mutex_.lock();
   this->session_seq_count_ = new_traj_msgs.size();
   this->session_time_base_ = msg->points.back().groups[0].time_from_start.toSec();
+  this->mutex_.unlock();
 
   // send command messages to robot
   send_to_robot(new_traj_msgs);
@@ -181,14 +232,58 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
     const std::string &frame_id = msg->header.frame_id;
     if (frame_id == MOTOMAN_STREAM_APPEND || frame_id == MOTOMAN_STREAM_END)
     {
+      // Lock for the whole append path: the ended/monotonicity checks, the
+      // session-counter reads inside trajectory_to_msgs (create_message), the
+      // enqueue, and the counter updates must be atomic w.r.t. the streaming
+      // thread and other callbacks.
+      this->mutex_.lock();
+
+      // Reject once the session has already seen END: the FIFO rejects pushes
+      // after markEnd(), so accepting this batch could only ever drop points
+      // silently (spike 2d failure class). Counters untouched.
+      if (this->pending_end_ || this->fifo_.ended())
+      {
+        ROS_ERROR("Rejecting appended trajectory: stream has already received END; "
+                  "wait for the current stream to drain to IDLE before starting a new one");
+        this->mutex_.unlock();
+        return;
+      }
+
+      // Producer contract (spike 2d, see header): batch-local time_from_start
+      // must be strictly increasing and strictly positive, or the rebased time
+      // would not advance past the last committed time and the controller
+      // would silently produce zero motion increments.
+      double prev_time = 0.0;
+      bool times_ok = true;
+      for (size_t i = 0; i < msg->points.size(); ++i)
+      {
+        double t = msg->points[i].time_from_start.toSec();
+        if (t <= prev_time)
+        {
+          times_ok = false;
+          break;
+        }
+        prev_time = t;
+      }
+      if (!times_ok)
+      {
+        ROS_ERROR("Rejecting appended trajectory: time_from_start values must be strictly "
+                  "increasing and strictly positive within an append batch (rebased time would "
+                  "not advance; controller would silently produce zero motion)");
+        this->mutex_.unlock();
+        return;
+      }
+
       // append to the running stream: renumber sequence and rebase time so
       // the session's wire-level sequence/time keep increasing monotonically
       // (spike 2d) instead of restarting at 0 per incoming ROS message.
       std::vector<SimpleMessage> append_msgs;
       if (!trajectory_to_msgs(msg, &append_msgs))
+      {
+        this->mutex_.unlock();
         return;
+      }
 
-      this->mutex_.lock();
       this->enqueuePointsLocked(append_msgs);
       this->session_seq_count_ += append_msgs.size();
       this->session_time_base_ += msg->points.back().time_from_start.toSec();
@@ -217,8 +312,13 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
   }
 
   // begin a new streaming session: sequence/time continue from zero
+  // (cannot hold mutex_ across trajectory_to_msgs + send_to_robot here:
+  // send_to_robot locks mutex_ itself, so counter writes are locked
+  // individually)
+  this->mutex_.lock();
   this->session_seq_count_ = 0;
   this->session_time_base_ = 0.0;
+  this->mutex_.unlock();
 
   // calc new trajectory
   std::vector<SimpleMessage> new_traj_msgs;
@@ -226,8 +326,10 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
     return;
 
   // track session totals, in case a later append needs to continue them
+  this->mutex_.lock();
   this->session_seq_count_ = new_traj_msgs.size();
   this->session_time_base_ = msg->points.back().time_from_start.toSec();
+  this->mutex_.unlock();
 
   // send command messages to robot
   send_to_robot(new_traj_msgs);
@@ -281,7 +383,19 @@ void JointTrajectoryStreamer::refillFifoLocked()
 {
   while (!this->pending_overflow_.empty() && !this->fifo_.full())
   {
-    this->fifo_.push(this->pending_overflow_.front());
+    if (!this->fifo_.push(this->pending_overflow_.front()))
+    {
+      // Not full yet rejected => the stream was closed (markEnd/not open)
+      // underneath still-pending points. Never drop points silently
+      // (spike 2d): fault loudly and stop motion instead.
+      ROS_ERROR("FIFO rejected a buffered trajectory point with %d still pending "
+                "(stream closed underneath overflow queue); stopping motion",
+                static_cast<int>(this->pending_overflow_.size()));
+      this->pending_overflow_.clear();
+      this->pending_end_ = false;
+      trajectoryStop();
+      return;
+    }
     this->pending_overflow_.pop_front();
   }
 

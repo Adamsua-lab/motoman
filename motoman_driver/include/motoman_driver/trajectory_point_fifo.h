@@ -71,6 +71,7 @@ public:
 
   bool full() const { return buf_.size() >= capacity_; }
   bool belowLowWater() const { return buf_.size() < low_water_; }
+  bool ended() const { return ended_; }
   std::size_t size() const { return buf_.size(); }
 
 private:

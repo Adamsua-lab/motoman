@@ -111,7 +111,8 @@ public:
    */
   explicit JointTrajectoryStreamer(int min_buffer_size = 1)
     : fifo_(FIFO_CAPACITY, FIFO_LOW_WATER), pending_end_(false), session_seq_count_(0),
-      session_time_base_(0.0), has_in_flight_point_(false), min_buffer_size_(min_buffer_size) {}
+      session_time_base_(0.0), has_in_flight_point_(false), validating_append_batch_(false),
+      min_buffer_size_(min_buffer_size) {}
 
   /**
    * \brief Class initializer
@@ -185,6 +186,10 @@ protected:
   std::size_t session_seq_count_;  // cumulative # points assigned a sequence this session
   double session_time_base_;       // cumulative time_from_start (sec) of last point assigned
   bool has_in_flight_point_;       // true while a popped point awaits SUCCESS (BUSY retry)
+  bool validating_append_batch_;   // true only while converting a sentinel APPEND/END batch
+                                   // (set/cleared under mutex_ around trajectory_to_msgs in the
+                                   // append branch); derived is_valid skips the
+                                   // start-at-current-position check when set
   SimpleMessage in_flight_point_;
   TransferState state_;
   ros::Time streaming_start_;

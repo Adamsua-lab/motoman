@@ -152,8 +152,14 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const motoman_msgs::DynamicJoint
       // append to the running stream: renumber sequence and rebase time so
       // the session's wire-level sequence/time keep increasing monotonically
       // (spike 2d) instead of restarting at 0 per incoming ROS message.
+      // validating_append_batch_ tells the derived is_valid (reached via
+      // trajectory_to_msgs) to skip the start-at-current-position check for
+      // this batch only; cleared before any exit path branches.
       std::vector<SimpleMessage> append_msgs;
-      if (!trajectory_to_msgs(msg, &append_msgs))
+      this->validating_append_batch_ = true;
+      bool append_msgs_ok = trajectory_to_msgs(msg, &append_msgs);
+      this->validating_append_batch_ = false;
+      if (!append_msgs_ok)
       {
         this->mutex_.unlock();
         return;
@@ -277,8 +283,14 @@ void JointTrajectoryStreamer::jointTrajectoryCB(const trajectory_msgs::JointTraj
       // append to the running stream: renumber sequence and rebase time so
       // the session's wire-level sequence/time keep increasing monotonically
       // (spike 2d) instead of restarting at 0 per incoming ROS message.
+      // validating_append_batch_ tells the derived is_valid (reached via
+      // trajectory_to_msgs) to skip the start-at-current-position check for
+      // this batch only; cleared before any exit path branches.
       std::vector<SimpleMessage> append_msgs;
-      if (!trajectory_to_msgs(msg, &append_msgs))
+      this->validating_append_batch_ = true;
+      bool append_msgs_ok = trajectory_to_msgs(msg, &append_msgs);
+      this->validating_append_batch_ = false;
+      if (!append_msgs_ok)
       {
         this->mutex_.unlock();
         return;

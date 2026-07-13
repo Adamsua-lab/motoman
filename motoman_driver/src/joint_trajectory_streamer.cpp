@@ -622,9 +622,18 @@ bool MotomanJointTrajectoryStreamer::is_valid(const trajectory_msgs::JointTrajec
   if ((cur_joint_pos_.header.stamp - ros::Time::now()).toSec() > pos_stale_time_)
     ROS_ERROR_RETURN(false, "Validation failed: Can't get current robot position.");
 
-  // FS100 requires trajectory start at current position
+  // FS100 requires a NEW trajectory to start at the current position.
+  // Skipped -- and ONLY this check -- for sentinel append batches
+  // (validating_append_batch_): the start-position check verifies a motion
+  // starting from standstill, but an append batch starts where the stream
+  // WILL be, not where the robot is now. The firmware mirrors this: MotoROS
+  // position-checks only the sequence==0 init point (MotionServer.c
+  // start-position check); appended sequence>0 points are never
+  // position-checked controller-side. Continuity of appended batches is the
+  // producer's contract; the underrun policy is the failsafe.
   namespace IRC_utils = industrial_robot_client::utils;
-  if (!IRC_utils::isWithinRange(cur_joint_pos_.name, cur_joint_pos_.position,
+  if (!validating_append_batch_ &&
+      !IRC_utils::isWithinRange(cur_joint_pos_.name, cur_joint_pos_.position,
                                 traj.joint_names, traj.points[0].positions,
                                 start_pos_tol_))
   {
@@ -651,10 +660,13 @@ bool MotomanJointTrajectoryStreamer::is_valid(const motoman_msgs::DynamicJointTr
       if (pt.velocities.empty())
         ROS_ERROR_RETURN(false, "Validation failed: Missing velocity data for trajectory pt %lu", i);
 
-      // FS100 requires trajectory start at current position
+      // FS100 requires a NEW trajectory to start at the current position.
+      // Skipped for sentinel append batches (validating_append_batch_) --
+      // see the rationale comment in the single-group is_valid overload above.
       namespace IRC_utils = industrial_robot_client::utils;
 
-      if (!IRC_utils::isWithinRange(cur_joint_pos_map_[group_number].name, cur_joint_pos_map_[group_number].position,
+      if (!validating_append_batch_ &&
+          !IRC_utils::isWithinRange(cur_joint_pos_map_[group_number].name, cur_joint_pos_map_[group_number].position,
                                     traj.joint_names, traj.points[0].groups[gr].positions,
                                     start_pos_tol_))
       {
